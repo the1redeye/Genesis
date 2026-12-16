@@ -1,7 +1,7 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const root=path.resolve(process.env.RUNNER_TEMP,'upstream-boot-test');
-const mime={'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.iso':'application/octet-stream'};
+const mime={'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.iso':'application/octet-stream','.css':'text/css'};
 const server=http.createServer((req,res)=>{
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
@@ -10,7 +10,7 @@ const server=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/'){
       res.setHeader('Content-Type','text/html');
-      res.end('<!doctype html><meta charset="utf-8"><title>QEMU upstream boot</title><pre>Loading</pre><script type="module" src="/browser.mjs"></script>');
+      res.end('<!doctype html><meta charset="utf-8"><title>QEMU upstream boot</title><link rel="stylesheet" href="/vendor/xterm.css"><div id="terminal"></div><pre>Loading</pre><script type="module" src="/browser.mjs"></script>');
       return;
     }
     const name=path.resolve(root,'.'+decodeURIComponent(url.pathname));
@@ -32,7 +32,7 @@ const server=http.createServer((req,res)=>{
     await page.waitForFunction(()=>['passed','failed'].includes(window.upstreamBoot?.stage),null,{timeout:210000});
     const r=await page.evaluate(()=>window.upstreamBoot);
     console.log(JSON.stringify(r));
-    assert.equal(r.stage,'passed');assert.equal(r.booted,true);
+    assert.equal(r.stage,'passed');assert.equal(r.booted,true);assert.equal(r.ptyReady,true);
     console.log('UPSTREAM_QEMU_X86_BOOT_OK');
   }catch(e){
     console.error(e);

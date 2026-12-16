@@ -31,3 +31,7 @@ assert b'UPSTREAM_QEMU_X86_BOOT_OK\n' in b[lba*2048:(lba+1)*2048]
 print('Verified El Torito boot catalog and probe code')
 PY
 cp "$HERE/browser.mjs" "$TEST/browser.mjs"
+mkdir -p "$TEST/vendor"
+cp "$(node -p "require.resolve('xterm')")" "$TEST/vendor/xterm.js"
+cp "$(node -p "require.resolve('xterm-pty')")" "$TEST/vendor/xterm-pty.js"
+cp node_modules/xterm/css/xterm.css "$TEST/vendor/xterm.css"

@@ -15,11 +15,24 @@ async function fetchBytes(url){
 
 try{
   if(!crossOriginIsolated)throw Error('Missing COOP/COEP');
+  // Match upstream's pinned Emscripten PTY integration.
+  const terminalModule=await import('/vendor/xterm.js');
+  const ptyModule=await import('/vendor/xterm-pty.js');
+  const TerminalClass=globalThis.Terminal??terminalModule.Terminal??terminalModule.default?.Terminal;
+  const openPTY=globalThis.openpty??ptyModule.openpty??ptyModule.default?.openpty;
+  if(typeof TerminalClass!=='function'||typeof openPTY!=='function')throw Error('Pinned terminal runtime did not initialize');
+  const terminal=new TerminalClass({cols:80,rows:24});
+  terminal.open(document.querySelector('#terminal'));
+  const {master,slave}=openPTY();
+  terminal.loadAddon(master);
+  if(typeof slave?.onSignal!=='function')throw Error('PTY slave onSignal API missing');
+  result.ptyReady=true;
   const names=['bios-256k.bin','bios.bin','vgabios-stdvga.bin','vgabios.bin','kvmvapic.bin','linuxboot_dma.bin','efi-virtio.rom'];
   const roms=await Promise.all(names.map(async n=>[n,await fetchBytes('/qemu/rom/'+n)]));
   const iso=await fetchBytes('/probe.iso');
   result.stage='running';report();
   const mod=await createQEMU({
+    pty:slave,
     arguments:['-M','pc','-m','64M','-smp','1','-accel','tcg,thread=single,tb-size=64',
       '-display','none','-monitor','none','-serial','none','-parallel','none','-nic','none',
       '-no-reboot','-L','/rom','-boot','once=d','-debugcon','file:/proof.log',
