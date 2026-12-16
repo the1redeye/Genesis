@@ -59,10 +59,13 @@ def main():
             while time.monotonic() < deadline:
                 data = serial.read_text(errors="replace") if serial.exists() else ""
                 marker, beats = verify_serial(data)
-                if "GENESIS_LINUX_PROBE_FAILED" in data:
-                    raise RuntimeError("Guest reported wrong architecture or PID")
+                failure = re.search(r"(?m)^GENESIS_LINUX_PROBE_FAILED[^\r\n]*", data)
+                if failure:
+                    raise RuntimeError("Guest probe failure: "+failure.group(0))
                 writable_done = not args.writable
                 if args.writable and "GENESIS_DISK_FIRST_WRITE_OK" in data:
+                    if not re.search(r"(?m)^GENESIS_DISK_DEVICE_OK major=\d+ minor=\d+\r?$", data):
+                        raise RuntimeError("Native guest did not verify disk device identity")
                     with disk_path.open("r+b", buffering=0) as disk:
                         disk.seek(65536)
                         if disk.read(4096) != first:

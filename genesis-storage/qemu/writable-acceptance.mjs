@@ -47,10 +47,11 @@ export async function prepareWritableProbe({fetchImpl=globalThis.fetch}={}){
   }
   function readMarkers(serial){
     const complete=serial.split(/\r?\n/).slice(0,-1);
+    const devices=complete.filter(l=>/^GENESIS_DISK_DEVICE_OK major=\d+ minor=\d+$/.test(l)).length;
     const firstWritten=complete.filter(l=>l==='GENESIS_DISK_FIRST_WRITE_OK').length;
     const secondWritten=complete.filter(l=>l==='GENESIS_DISK_SECOND_WRITE_OK').length;
     const seqs=complete.filter(l=>l.startsWith('GENESIS_DISK_FIRST_READ_OK')).map(l=>Number(l.match(/^GENESIS_DISK_FIRST_READ_OK sequence=(\d+)$/)?.[1]));
-    require(firstWritten<=1&&secondWritten<=1&&seqs.every((n,i)=>n===i+1),'Guest disk test restarted or sequence corrupted');
+    require(devices<=1&&(!firstWritten||devices===1)&&firstWritten<=1&&secondWritten<=1&&seqs.every((n,i)=>n===i+1),'Guest disk test restarted or sequence corrupted');
     return {firstWritten,secondWritten,seq:seqs.length};
   }
   return {

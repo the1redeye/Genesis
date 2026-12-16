@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #define BLOCK 4096
@@ -33,15 +35,40 @@ static void put_block(int fd,void *buf,off_t off){
     if(pwrite(fd,buf,BLOCK,off)!=BLOCK)fail("direct-write");
     if(fsync(fd))fail("fsync");
 }
+// Tiny Core creates device nodes in its ordinary userspace boot sequence.
+// This custom PID 1 bypasses that sequence; the pinned kernel does not have
+// devtmpfs (native control observed ENODEV). Query the registered disk's
+// sysfs device number instead of assuming a device node already exists.
+static int open_test_disk(void){
+    if(mkdir("/sys",0755)&&errno!=EEXIST)fail("sysfs-directory");
+    if(mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)&&errno!=EBUSY)
+        fail("sysfs-mount");
+    const char *node="/genesis-scratch-disk";
+    unsigned maj=0,min=0;
+    FILE *device=NULL;
+    for(int tries=0;tries<30&&!device;tries++){
+        device=fopen("/sys/class/block/sda/dev","r");
+        if(!device)sleep(1);
+    }
+    if(!device)fail("disk-sysfs");
+    if(fscanf(device,"%u:%u",&maj,&min)!=2){fclose(device);fail("disk-device-number");}
+    fclose(device);
+    dev_t number=makedev(maj,min);
+    if(!maj||major(number)!=maj||minor(number)!=min)fail("invalid-device-number");
+    if(mknod(node,S_IFBLK|0600,number)&&errno!=EEXIST)fail("disk-mknod");
+    struct stat st;
+    if(lstat(node,&st)||!S_ISBLK(st.st_mode)||st.st_rdev!=number)fail("disk-node-identity");
+    int fd=open(node,O_RDWR|O_DIRECT|O_CLOEXEC);
+    if(fd<0)fail("open-test-disk");
+    printf("GENESIS_DISK_DEVICE_OK major=%u minor=%u\n",maj,min);
+    return fd;
+}
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     struct utsname u;
     if(uname(&u)||strcmp(u.machine,"x86_64")||getpid()!=1)fail("architecture-or-pid");
     printf("GENESIS_LINUX_USERSPACE_OK arch=%s pid=1 kernel=%s\n",u.machine,u.release);
-    if(mount("devtmpfs","/dev","devtmpfs",0,NULL)&&errno!=EBUSY)fail("devtmpfs");
-    int fd=-1;
-    for(int tries=0;tries<30&&fd<0;tries++){fd=open("/dev/sda",O_RDWR|O_DIRECT|O_CLOEXEC);if(fd<0)sleep(1);}
-    if(fd<0)fail("open-sda");
+    int fd=open_test_disk();
     uint64_t size=0;
     if(ioctl(fd,BLKGETSIZE64,&size)||size!=DISK_SIZE)fail("unexpected-disk-geometry");
     unsigned char *first=NULL,*second=NULL,*gate=NULL,*readback=NULL;

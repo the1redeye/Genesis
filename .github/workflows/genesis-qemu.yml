@@ -19,7 +19,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-writable-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native writable fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso cpio isolinux syslinux-common qemu-system-x86
+      - name: Boot real Linux CD and verify raw disk direct I/O before compiling QEMU
+        run: |
+          bash tests/linux-iso/prepare.sh "$RUNNER_TEMP/genesis-writable-gate" --writable
+          python3 tests/linux-iso/native-control.py "$RUNNER_TEMP/genesis-writable-gate/genesis-linux.iso" --writable
   build-and-boot:
+    needs: native-writable-gate
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:

@@ -133,3 +133,15 @@ actual QEMU guest proof.
 
 All providers run on one physical CI runner. The gate is a test-only mechanism,
 not a production metadata or coordinator protocol.
+
+### Native fixture device discovery
+
+The independent native run 49909344565 booted the pinned writable fixture to
+x86_64 PID 1 and enumerated the 1 MiB SCSI disk, but failed on mounting
+`devtmpfs` with ENODEV. The custom init program had bypassed normal Tiny Core
+device node creation. The revised fixture mounts sysfs, resolves the actual
+registered sda device number, creates and validates a dedicated block device
+node, and still enforces the 1 MiB geometry and O_DIRECT/fsync checks before
+writing. The full QEMU workflow now gates its expensive compile on a passing
+native writable fixture control. No successful actual QEMU writable guest
+result has been recorded yet.

@@ -22,7 +22,7 @@ try{
     return new Uint8Array(buffer,4).slice();
   }
   const first=pattern(31,73),second=pattern(17,91),gate=pattern(7,33);
-  const serial=(n,done=false)=>'GENESIS_DISK_FIRST_WRITE_OK\n'+Array.from({length:n},(_,i)=>'GENESIS_DISK_FIRST_READ_OK sequence='+(i+1)+'\n').join('')+(done?'GENESIS_DISK_SECOND_WRITE_OK\n':'');
+  const serial=(n,done=false)=>'GENESIS_DISK_DEVICE_OK major=8 minor=0\nGENESIS_DISK_FIRST_WRITE_OK\n'+Array.from({length:n},(_,i)=>'GENESIS_DISK_FIRST_READ_OK sequence='+(i+1)+'\n').join('')+(done?'GENESIS_DISK_SECOND_WRITE_OK\n':'');
   assert.equal(await probe.advance('',0),false);
   await io('write',65536,4096,first);await io('flush',0,0);
   assert.deepEqual(await io('read',65536,4096),first);
