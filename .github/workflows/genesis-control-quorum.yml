@@ -1,0 +1,27 @@
+name: Genesis disk head quorum precursor
+on:
+  push:
+    branches: [genesis-v146-build]
+    paths:
+      - 'genesis-control/**'
+      - '.github/workflows/genesis-control-quorum.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis-control-quorum
+  cancel-in-progress: true
+jobs:
+  durable-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify signed quorum selection, competing writes, process losses and fresh-client recovery
+        run: node genesis-control/test-quorum.mjs
+      - name: Logs only
+        if: always()
+        run: echo "Test signing keys and disk objects exist in temporary runner directories only."
