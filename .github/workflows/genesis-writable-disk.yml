@@ -1,0 +1,27 @@
+name: Genesis durable writable disk precursor
+on:
+  push:
+    branches: [genesis-v146-build]
+    paths:
+      - 'genesis-storage/**'
+      - '.github/workflows/genesis-writable-disk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis-writable-disk
+  cancel-in-progress: true
+jobs:
+  durable-writes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify real persisted writes, two process losses, repair and restart
+        run: node genesis-storage/test-durable-disk.mjs
+      - name: No persisted artifacts
+        if: always()
+        run: echo "Durable storage test uses temporary directories; logs only."
