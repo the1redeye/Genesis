@@ -2,7 +2,7 @@ name: Genesis QEMU ISO fabric acceptance
 on:
   push:
     branches: [genesis-v146-build]
-    paths: ['genesis-qemu/**', '.github/workflows/genesis-qemu.yml']
+    paths: ['genesis-qemu/**', 'tests/linux-iso/**', '.github/workflows/genesis-qemu.yml']
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,7 @@ jobs:
           node overlay/test_direct_mailbox.cjs
           node overlay/test_socket_peers.cjs
           node smoke/test_socket_harness.cjs
+          node smoke/test_boot_proof.mjs
       - name: Compile pinned QEMU fork with Genesis ISO protocol
         id: compile
         run: |
@@ -46,24 +47,38 @@ jobs:
           unset DOCKER_AUTH_CONFIG
           bash build-qemu.sh 2>&1 | tee build-output/build.log
       - name: Create and verify BIOS-bootable test ISO
+        id: bios_fixture
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso
+          sudo apt-get install -y --no-install-recommends xorriso cpio isolinux syslinux-common qemu-system-x86
           bash smoke/make-iso.sh
+      - name: Prepare and natively verify the real Linux CD fixture
+        id: linux_fixture
+        run: |
+          bash ../tests/linux-iso/prepare.sh build-output/smoke
+          python3 ../tests/linux-iso/native-control.py build-output/smoke/genesis-linux.iso
       - name: Install browser test dependencies
         id: browser_setup
+        if: always() && steps.compile.outcome == 'success'
         run: |
           npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
           npx playwright install --with-deps chromium
       - name: Control - boot the same local ISO with the patched QEMU
-        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success'
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.bios_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --local-control
       - name: Boot x86 code through Genesis ISO mailbox in patched QEMU
-        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success'
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.bios_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs
       - name: Boot x86 through real socket-connected Genesis providers
-        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success'
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.bios_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --socket-peers
+      - name: Control - boot the exact Linux CD on patched browser QEMU
+        id: linux_control
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.linux_fixture.outcome == 'success'
+        run: node smoke/browser-test.cjs --linux-iso --local-control
+      - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
+        if: always() && steps.linux_control.outcome == 'success'
+        run: node smoke/browser-test.cjs --linux-iso --socket-peers
       - name: No persisted build artifacts
         if: always()
         run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."

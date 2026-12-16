@@ -3,12 +3,13 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
+const linuxMode=process.argv.includes('--linux-iso');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
 const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
-const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.css':'text/css; charset=utf-8'};
+const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
@@ -42,8 +43,8 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{
  let browser,page;
  const logs=[];
- const reportName=localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json';
- const logName=localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log';
+ const reportName=(linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=(linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -53,20 +54,36 @@ const server=http.createServer(async(req,res)=>{
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
-   await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html'+(localMode?'?providers=local-control':socketMode?'?providers=socket':''),{waitUntil:'domcontentloaded'});
-   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:210000});
+   const query=new URLSearchParams({providers:localMode?'local-control':socketMode?'socket':'in-process',guest:linuxMode?'linux':'bios'});
+   await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
+   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
    fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
    assert.equal(report.stage,'passed',JSON.stringify(report));
-   assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.ok(report.guestProof.includes('GENESIS_V146_BOOTED\n'));
+   assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.equal(report.guestBootObserved,true);
+   assert.equal(report.linuxBooted,linuxMode);
+   if(linuxMode){
+     assert.equal(report.fixtureNativeControl,true);
+     assert.match(report.guestProof,/^GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=\S+$/);
+     assert.equal(report.guestKernel,report.expectedKernel);
+     assert.ok(report.heartbeatCount>=3);
+   }else assert.ok(report.guestProof.includes('GENESIS_V146_BOOTED\n'));
    if(localMode){
      assert.equal(report.providerMode,'local-control');assert.equal(report.reads,0);assert.equal(report.replicasBefore,0);
-     console.log('PATCHED_QEMU_LOCAL_ISO_CONTROL_PASSED');
+     console.log(linuxMode?'PATCHED_QEMU_LINUX_CD_CONTROL_PASSED':'PATCHED_QEMU_LOCAL_ISO_CONTROL_PASSED');
    }else{
-     assert.ok(report.readsAfterLoss>=1);assert.ok(report.mailboxRequests>=2);
+     assert.ok(report.readsAfterLoss>=1);assert.ok(report.readBytesAfterLoss>0);assert.ok(report.mailboxRequests>=2);
+     assert.equal(report.mailboxFailures,0);assert.equal(report.reads,report.mailboxRequests);
+     assert.deepEqual(report.readProvidersAfterLoss,['provider-2']);
      assert.equal(report.replicasBefore,3);assert.equal(report.replicasAfterLoss,1);assert.equal(report.replicasAfterRepair,3);
+     if(linuxMode){
+       assert.ok(report.heartbeatBeforeRepair>=3);
+       assert.ok(report.heartbeatAtRepairCompletion>=report.heartbeatBeforeRepair);
+       assert.ok(report.heartbeatAfterRepair>=report.heartbeatAtRepairCompletion+2);
+     }
      if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
    }
+   if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
    console.log(JSON.stringify(report,null,2));
  }catch(error){
    let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}

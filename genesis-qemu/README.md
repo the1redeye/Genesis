@@ -10,7 +10,11 @@ The initial V146 acceptance run 49839541179 compiled successfully and passed the
 
 Run 49897829479 (attempts 1 and 2) passed the bridge regressions but Docker Hub refused authorization for the upstream external Dockerfile frontend before QEMU compilation. The public CI configuration now uses isolated anonymous Docker credentials. If the exact frontend authorization error recurs, the build retries once using built-in BuildKit, preserving every build instruction and pinned dependency version. Neither failed attempt ran the browser acceptance tests.
 
-Independent Chromium probe 49900093791 reproduced the browser failure without QEMU: direct Worker messaging woke the blocked shared-memory waiter, but both immediate and warmed BroadcastChannel messages timed out. The real mailbox returned -110 and the host received zero requests. The browser driver now sends its request directly to the owning Worker listener and uses the same validated storage read handler; Node tests retain their existing BroadcastChannel route. The independent Chromium probe and full QEMU acceptance both need to validate this correction.
+Independent Chromium probe 49900093791 reproduced the browser failure without QEMU: direct Worker messaging woke the blocked shared-memory waiter, but both immediate and warmed BroadcastChannel messages timed out. The real mailbox returned -110 and the host received zero requests. The browser driver now sends its request directly to the owning Worker listener and uses the same validated storage read handler; Node tests retain their existing BroadcastChannel route. Chromium run 49900770913 passed the independent direct mailbox regression. Actual compiled QEMU run 49900770843 then produced the guest-written `GENESIS_V146_BOOTED` marker in both Genesis modes. Socket mode killed two real provider processes, recorded five successful QEMU media reads (four after loss, all from provider-2), and contained no local ISO. CI still failed: the acceptance script referenced a block-scoped `hash` during replica repair, so no completed repair proof was recorded. This revision fixes that scope error and tests the real harness control flow using a mock QEMU module (not a guest execution proof).
+
+The Linux fixture control run 49902093001 booted the derived x86_64 Tiny Core CD natively to PID 1 and three guest heartbeats. Browser run 49902545486 verified all 24,553,472 image bytes through the real C/WASM mailbox after two real process terminations, then restored all three replicas. Those runs alone do not demonstrate actual Linux guest execution through the Genesis driver.
+
+The next full QEMU workflow additionally constructs and verifies the Linux CD, checks the exact CD in native and patched browser QEMU, and boots it in browser QEMU through the read-only Genesis ISO driver. Linux runs require the guest-emitted x86_64/PID-1/kernel proof, at least three uninterrupted heartbeat lines while only one replica remains, repair to three replicas, and two additional guest heartbeats after repair completes. No local ISO or separate kernel/initramfs is mounted in the Genesis case. The fixture is an instrumented Tiny Core userspace, not a complete production operating system. The Linux QEMU acceptance remains pending until CI records a passing run.
 
 The workflow uses the standard public GitHub-hosted Linux runner and keeps logs only. No build binaries, caches, account credentials, or the full V145 application are committed.
 
@@ -24,6 +28,7 @@ node overlay/test_mailbox.cjs --wasm
 node overlay/test_direct_mailbox.cjs
 node overlay/test_socket_peers.cjs
 node smoke/test_socket_harness.cjs
+node smoke/test_boot_proof.mjs
 bash build-qemu.sh
 bash smoke/make-iso.sh
 npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
@@ -31,4 +36,9 @@ npx playwright install --with-deps chromium
 node smoke/browser-test.cjs --local-control
 node smoke/browser-test.cjs
 node smoke/browser-test.cjs --socket-peers
+# Install cpio, isolinux, syslinux-common, and qemu-system-x86 for Linux fixture control.
+bash ../tests/linux-iso/prepare.sh build-output/smoke
+python3 ../tests/linux-iso/native-control.py build-output/smoke/genesis-linux.iso
+node smoke/browser-test.cjs --linux-iso --local-control
+node smoke/browser-test.cjs --linux-iso --socket-peers
 ```

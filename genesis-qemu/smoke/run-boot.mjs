@@ -2,10 +2,14 @@
 // This test does not prove physically distributed CPU/RAM.
 import createQEMU from '/qemu/out.js';
 import {createSocketNodes,seedSocketMedia} from './socket-client.mjs';
-const mode=new URLSearchParams(location.search).get('providers');
+import {readLinuxProof,requireStorageBootProof,requireRepairHeartbeat} from './boot-proof.mjs';
+const params=new URLSearchParams(location.search);
+const mode=params.get('providers'),linuxMode=params.get('guest')==='linux';
+const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
 const socketMode=mode==='socket',localMode=mode==='local-control';
 const marker='GENESIS_V146_BOOTED\n';
 const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,providerMode:localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
+Object.assign(report,{guestMode:linuxMode?'linux':'bios',guestBootObserved:false,readBytes:0,readBytesAfterLoss:0,heartbeatBeforeRepair:null,heartbeatAtRepairCompletion:null,heartbeatAfterRepair:null});
 window.genesisBootReport=report;
 const status=document.querySelector('#status');
 function display(){status.textContent=JSON.stringify(report,null,2);}
@@ -39,16 +43,28 @@ try {
   terminal.loadAddon(master);
   if(typeof slave?.onSignal!=='function')throw Error('PTY slave onSignal API missing');
   report.ptyReady=true;display();
-  const response=await fetch('/fixtures/probe.iso');
+  const response=await fetch('/fixtures/'+fixtureName);
   if(!response.ok)throw Error('Boot fixture download failed');
   const bytes=new Uint8Array(await response.arrayBuffer());
+  // The committed image hash must remain in scope until replica repair finishes.
+  const hash=await digest(bytes);
+  report.isoBytes=bytes.length;report.isoSha256=hash;
+  if(linuxMode){
+    const r=await fetch('/fixtures/genesis-linux.json');
+    if(!r.ok)throw Error('Missing Linux ISO manifest');
+    const manifest=await r.json();
+    if(manifest.iso_bytes!==bytes.length||manifest.iso_sha256!==hash||
+       manifest.native_control_passed!==true||manifest.source_sha256!=='774a47b91d1dc8a20fbd8b9b7570aaa3e770752a79f91220a6b85cc654e82ad6')
+      throw Error('Linux fixture failed pinned media/native control verification');
+    report.fixtureNativeControl=true;
+    report.expectedKernel=manifest.kernel;
+  }
   let nodes;
   if(!localMode){
-    const hash=await digest(bytes);
     const onRead=node=>{
       if(report.stage!=='qemu-running')return;
       if(!report.readProviderIds.includes(node.id))report.readProviderIds.push(node.id);
-      if(report.replicasAfterLoss!==null&&!report.readProvidersAfterLoss.includes(node.id))report.readProvidersAfterLoss.push(node.id);
+      if(report.replicasAfterLoss!==null&&report.replicasAfterRepair===null&&!report.readProvidersAfterLoss.includes(node.id))report.readProvidersAfterLoss.push(node.id);
     };
     let controlToken;
     if(socketMode){
@@ -83,8 +99,8 @@ try {
         if(lossPromise)await lossPromise;
         const failedAlready=report.replicasAfterLoss!==null;
         const reply=await media.pread(offset,length);
-        report.reads++;
-        if(failedAlready)report.readsAfterLoss++;
+        report.reads++;report.readBytes+=reply.length;
+        if(failedAlready){report.readsAfterLoss++;report.readBytesAfterLoss+=reply.length;}
         if(!lossPromise){
           lossPromise=(async()=>{
             if(socketMode){
@@ -96,6 +112,9 @@ try {
               report.terminatedProviderPids=proof.terminated;
               const dead=await Promise.allSettled(nodes.slice(0,2).map(n=>n.call('isoInfo',{hash})));
               if(dead.some(x=>x.status!=='rejected'))throw Error('Terminated provider still answered');
+              // The test harness has independently proved these PIDs exited.
+              // Avoid thousands of needless connection attempts during Linux boot.
+              for(const node of nodes.slice(0,2))node.live=()=>false;
             }else{nodes[0].up=false;nodes[1].up=false;}
             report.replicasAfterLoss=(await isoInventory(nodes,hash)).filter(x=>x.bytes).length;
             if(report.replicasAfterLoss!==1)throw Error('Expected one surviving ISO replica');
@@ -116,15 +135,15 @@ try {
   }));
   const options={
     pty:slave,
-    arguments:['-M','pc','-m','64M','-smp','1','-accel','tcg,thread=multi,tb-size=64',
-       '-display','none','-monitor','none','-serial','none','-parallel','none','-nic','none',
-       '-no-reboot','-L','/rom','-boot','once=d','-debugcon','file:/genesis-debug.log',
-       '-global','isa-debugcon.iobase=0xe9',
-       '-drive',localMode?'file=/probe.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on':
+    arguments:['-M','pc','-m',linuxMode?'256M':'64M','-smp','1','-accel','tcg,thread=multi,tb-size=64',
+       '-display','none','-monitor','none','-serial',linuxMode?'file:/genesis-debug.log':'none','-parallel','none','-nic','none',
+       '-no-reboot','-L','/rom','-boot','once=d',
+       ...(!linuxMode?['-debugcon','file:/genesis-debug.log','-global','isa-debugcon.iobase=0xe9']:[]),
+       '-drive',localMode?'file=/'+fixtureName+',format=raw,if=ide,index=2,media=cdrom,readonly=on':
          'file.driver=genesis-iso,file.filename='+session.uri+',format=raw,if=ide,index=2,media=cdrom,readonly=on'],
     locateFile:(name)=>'/qemu/'+name,
     mainScriptUrlOrBlob:location.origin+'/qemu/out.js',
-    preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/probe.iso',bytes);}],
+    preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);}],
     print:s=>console.log('QEMU:',redact(s)),
     printErr:s=>console.warn('QEMU:',redact(s)),
     onExit:code=>{report.moduleExitCode=code;diagnostics();if(!report.booted)fail('QEMU exited before guest proof: '+code);},
@@ -137,27 +156,54 @@ try {
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   mod=await createQEMU(options);
   report.moduleReady=true;display();
-  const deadline=performance.now()+180000;
+  const deadline=performance.now()+(linuxMode?600000:180000);
+  let repairCompleted=false;
+  const readGuest=()=>{try{return mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{return '';}};
+  const linuxProof=debug=>{
+    const proof=readLinuxProof(debug);
+    if(proof.invalid)throw Error('Invalid or restarted Linux guest heartbeat');
+    if(proof.marker&&proof.kernel!==report.expectedKernel)throw Error('Guest kernel differs from native-tested fixture');
+    report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
+    report.guestProof=proof.marker||'';
+    report.serialTail=debug.slice(-4096);
+    return proof;
+  };
   while(performance.now()<deadline && report.stage!=='failed'){
-    let debug='';
-    try{debug=mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{}
-    report.guestProof=debug.slice(-512);
+    const debug=readGuest();
+    const proof=linuxMode?linuxProof(debug):null;
+    if(!linuxMode)report.guestProof=debug.slice(-512);
     diagnostics();
-    if(debug.includes(marker)){
+    if(linuxMode?proof.ready:debug.includes(marker)){
+      report.guestBootObserved=true;
+      if(linuxMode)report.linuxBooted=true;
       if(localMode){report.booted=true;report.stage='passed';break;}
-      // The distinct local control must never be mounted in a Genesis acceptance run.
-      if(mod.FS.readdir('/').includes('probe.iso'))throw Error('Genesis mode unexpectedly contains a local ISO');
-      if(report.readsAfterLoss<1||report.replicasAfterLoss!==1)throw Error('Booted without proving post-failover media reads');
-      if(!report.readProvidersAfterLoss.includes('provider-2'))throw Error('No verified read from surviving provider');
-      if(socketMode&&report.terminatedProviderPids.length!==2)throw Error('No actual process termination proof');
-      report.replicasAfterRepair=(await repairBoot(nodes,hash)).ready;
-      if(report.replicasAfterRepair!==3)throw Error('ISO replica rebuild failed');
-      report.booted=true;report.stage='passed'; break;
+      // Repair is deliberately delayed until userspace has booted on one replica.
+      if(!repairCompleted){
+        requireStorageBootProof(report,mod.FS.readdir('/'),{socketMode});
+        if(linuxMode)report.heartbeatBeforeRepair=proof.heartbeats;
+        report.stage='repairing';display();
+        report.replicasAfterRepair=(await repairBoot(nodes,hash)).ready;
+        if(report.stage==='failed')break;
+        if(report.replicasAfterRepair!==3)throw Error('ISO replica rebuild failed');
+        repairCompleted=true;
+        report.stage='qemu-running';
+        if(linuxMode){
+          // Sample after repair returns; require new heartbeats beyond that sample.
+          report.heartbeatAtRepairCompletion=linuxProof(readGuest()).heartbeats;
+          display();
+          continue;
+        }
+      }
+      if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
+        if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
+        report.booted=true;report.stage='passed';break;
+      }
     }
+    display();
     await new Promise(resolve=>setTimeout(resolve,200));
   }
   diagnostics();
-  if(report.stage!=='passed')throw Error('QEMU guest proof marker not observed');
+  if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
 finally{session?.close();restoreWorkerBridge?.();}
