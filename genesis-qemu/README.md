@@ -10,6 +10,8 @@ The initial V146 acceptance run 49839541179 compiled successfully and passed the
 
 Run 49897829479 (attempts 1 and 2) passed the bridge regressions but Docker Hub refused authorization for the upstream external Dockerfile frontend before QEMU compilation. The public CI configuration now uses isolated anonymous Docker credentials. If the exact frontend authorization error recurs, the build retries once using built-in BuildKit, preserving every build instruction and pinned dependency version. Neither failed attempt ran the browser acceptance tests.
 
+Independent Chromium probe 49900093791 reproduced the browser failure without QEMU: direct Worker messaging woke the blocked shared-memory waiter, but both immediate and warmed BroadcastChannel messages timed out. The real mailbox returned -110 and the host received zero requests. The browser driver now sends its request directly to the owning Worker listener and uses the same validated storage read handler; Node tests retain their existing BroadcastChannel route. The independent Chromium probe and full QEMU acceptance both need to validate this correction.
+
 The workflow uses the standard public GitHub-hosted Linux runner and keeps logs only. No build binaries, caches, account credentials, or the full V145 application are committed.
 
 Run locally from this directory with Docker, Git, Python, Node, binutils, xorriso, and Playwright prerequisites:
@@ -19,6 +21,7 @@ bash native-test/run.sh
 node overlay/test_iso_v144.cjs
 node overlay/test_mailbox.cjs
 node overlay/test_mailbox.cjs --wasm
+node overlay/test_direct_mailbox.cjs
 node overlay/test_socket_peers.cjs
 node smoke/test_socket_harness.cjs
 bash build-qemu.sh

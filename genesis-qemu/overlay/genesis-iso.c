@@ -52,8 +52,18 @@ EM_JS(int, genesis_iso_read_js, (const char *token_ptr, int offset, int count, u
             ptr > HEAPU8.length || count > HEAPU8.length - ptr) return -5;
         const buffer = new SharedArrayBuffer(4 + count);
         const flag = new Int32Array(buffer, 0, 1);
-        channel = new BroadcastChannel('genesis-iso-v145:' + token);
-        channel.postMessage({op:'read', offset:offset, length:count, buffer:buffer});
+        // Chromium does not deliver the BroadcastChannel request while the
+        // calling worker is blocked on Atomics.wait. A direct message to the
+        // dedicated worker's owner reliably arrives. The Node-only harness
+        // retains BroadcastChannel for source-extracted ABI regression tests.
+        if (typeof DedicatedWorkerGlobalScope !== 'undefined' &&
+            globalThis instanceof DedicatedWorkerGlobalScope) {
+            globalThis.postMessage({cmd:'genesis-iso-read-v146', token:token,
+                                     op:'read', offset:offset, length:count, buffer:buffer});
+        } else {
+            channel = new BroadcastChannel('genesis-iso-v145:' + token);
+            channel.postMessage({op:'read', offset:offset, length:count, buffer:buffer});
+        }
         Atomics.wait(flag, 0, 0, timeout_ms);
         if (Atomics.compareExchange(flag, 0, 0, -2) === 0) return -110;
         if (Atomics.load(flag, 0) !== 1) return -5;

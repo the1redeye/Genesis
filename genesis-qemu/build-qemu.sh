@@ -67,6 +67,7 @@ assert (p/'qemu-system-x86_64.wasm').read_bytes()[:4] == b'\0asm', 'Invalid WASM
 assert (p/'qemu-system-x86_64.worker.js').stat().st_size>0
 # This particular import's channel prefix is unique; absence is a build failure.
 assert b'genesis-iso-v145:' in (p/'out.js').read_bytes(), 'Genesis import was not linked'
+assert b'genesis-iso-read-v146' in (p/'out.js').read_bytes(), 'Direct browser mailbox import was not linked'
 PY
 (cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 # Keep a previously successful runtime intact until all checks finish.

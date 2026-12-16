@@ -31,6 +31,7 @@ jobs:
           node overlay/test_iso_v144.cjs
           node overlay/test_mailbox.cjs
           node overlay/test_mailbox.cjs --wasm
+          node overlay/test_direct_mailbox.cjs
           node overlay/test_socket_peers.cjs
           node smoke/test_socket_harness.cjs
       - name: Compile pinned QEMU fork with Genesis ISO protocol

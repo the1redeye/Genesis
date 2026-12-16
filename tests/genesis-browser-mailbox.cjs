@@ -119,6 +119,7 @@ async function main(){
       const media=await api.open('browser-probe');
       let mailboxCalls=0;
       const session=createGenesisISOMailbox({...media,async pread(o,n){mailboxCalls++;return media.pread(o,n);}});
+      const restoreWorkerBridge=installGenesisISOWorkerBridge();
       const worker=new Worker('/worker.js');
       function invoke(offset,count,{token=session.token,dest=64,timeout=2500}={}){
         return new Promise((resolve,reject)=>{
@@ -167,7 +168,7 @@ async function main(){
             unchanged:result.unchanged,exact:result.ret===0&&result.data.length===count&&result.data.every((v,i)=>v===bytes[offset+i]),
             providers:[...new Set(reads)],mailboxCalls};
         },
-        close(){worker.terminate();session.close();}
+        close(){worker.terminate();session.close();restoreWorkerBridge();}
       };
       return {isolated:crossOriginIsolated,replicas};
     },{token:cfg.token,providers:cfg.providers});
@@ -179,6 +180,7 @@ async function main(){
       return out;
     });
     console.log('GENESIS_BROWSER_TRANSPORT_DIAGNOSTICS',JSON.stringify(transports));
+    check(transports[0].status===1&&transports[0].received===1,'Direct browser Worker message wakes blocked shared-memory waiter');
     const first=await page.evaluate(()=>window.probe.read(123,30000));
     console.log('GENESIS_BROWSER_FIRST_READ',JSON.stringify(first));
     check(first.ret===0&&first.exact&&first.sharedMemory&&first.isolated&&first.sequence===1&&first.mailboxCalls===1,'Actual browser Worker WebAssembly import returns exact cross-chunk bytes');

@@ -12,7 +12,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let session,mod,terminal;
+let session,mod,terminal,restoreWorkerBridge;
 const redact=s=>String(s).replace(/genesis-iso:\/\/[0-9a-f]{32}\//g,'genesis-iso://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -134,6 +134,7 @@ try {
   // Use MTTCG even though this first probe has exactly one guest vCPU.
   report.tcgThreadMode='multi';report.guestVcpus=1;
   report.stage='qemu-running';display();
+  if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   mod=await createQEMU(options);
   report.moduleReady=true;display();
   const deadline=performance.now()+180000;
@@ -159,4 +160,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof marker not observed');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{session?.close();}
+finally{session?.close();restoreWorkerBridge?.();}
