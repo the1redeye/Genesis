@@ -10,7 +10,22 @@ test "$(git -C "$SRC" rev-parse HEAD)" = "$COMMIT"
 echo "Building exact upstream source: $COMMIT"
 docker info
 # Use the upstream build recipe. No Genesis source or credentials are involved.
-docker build --progress=plain -t qemu-wasm-preflight - < "$SRC/Dockerfile"
+# Repair the retired upstream zlib URL while keeping version 1.3.1 pinned.
+# Verify the official release tarball before extracting, and preserve the exact QEMU commit.
+python3 - "$SRC/Dockerfile" "$RUNNER_TEMP/qemu-preflight.Dockerfile" <<'PY_DOCKER'
+from pathlib import Path
+import sys
+source=Path(sys.argv[1]).read_text()
+old='RUN curl -Ls https://zlib.net/zlib-$ZLIB_VERSION.tar.xz | tar xJC /zlib --strip-components=1'
+assert 'ARG ZLIB_VERSION=1.3.1' in source, 'Unexpected zlib version'
+assert source.count(old)==1, 'Unexpected upstream Dockerfile; check patch manually'
+replacement='''RUN (curl -fSL --retry 3 https://zlib.net/fossils/zlib-1.3.1.tar.gz -o /tmp/zlib-1.3.1.tar.gz || curl -fSL --retry 3 https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz -o /tmp/zlib-1.3.1.tar.gz) \\
+    && echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  /tmp/zlib-1.3.1.tar.gz" | sha256sum -c - \\
+    && tar -xzf /tmp/zlib-1.3.1.tar.gz -C /zlib --strip-components=1 \\
+    && rm /tmp/zlib-1.3.1.tar.gz'''
+Path(sys.argv[2]).write_text(source.replace(old,replacement))
+PY_DOCKER
+docker build --progress=plain -t qemu-wasm-preflight - < "$RUNNER_TEMP/qemu-preflight.Dockerfile"
 CONTAINER="$(docker run --detach --rm -v "$SRC":/qemu:rw qemu-wasm-preflight)"
 trap 'docker stop "$CONTAINER" >/dev/null 2>&1 || true' EXIT
 docker exec "$CONTAINER" git config --global --add safe.directory /qemu
