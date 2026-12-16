@@ -2,7 +2,8 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
-const socketMode=process.argv.includes('--socket-peers');
+const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
+assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
 const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke')};
@@ -41,8 +42,8 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{
  let browser,page;
  const logs=[];
- const reportName=socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json';
- const logName=socketMode?'browser-socket.log':'browser.log';
+ const reportName=localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json';
+ const logName=localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log';
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -50,15 +51,22 @@ const server=http.createServer(async(req,res)=>{
    page=await browser.newPage();
    page.on('console',m=>logs.push(m.type()+': '+m.text()));
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
+   page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
-   await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html'+(socketMode?'?providers=socket':''),{waitUntil:'domcontentloaded'});
+   await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html'+(localMode?'?providers=local-control':socketMode?'?providers=socket':''),{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
    fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
    assert.equal(report.stage,'passed',JSON.stringify(report));
-   assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.ok(report.guestProof.includes('GENESIS_V146_BOOTED\n'));assert.ok(report.readsAfterLoss>=1);
-   assert.equal(report.replicasBefore,3);assert.equal(report.replicasAfterLoss,1);assert.equal(report.replicasAfterRepair,3);
-   if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
+   assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.ok(report.guestProof.includes('GENESIS_V146_BOOTED\n'));
+   if(localMode){
+     assert.equal(report.providerMode,'local-control');assert.equal(report.reads,0);assert.equal(report.replicasBefore,0);
+     console.log('PATCHED_QEMU_LOCAL_ISO_CONTROL_PASSED');
+   }else{
+     assert.ok(report.readsAfterLoss>=1);assert.ok(report.mailboxRequests>=2);
+     assert.equal(report.replicasBefore,3);assert.equal(report.replicasAfterLoss,1);assert.equal(report.replicasAfterRepair,3);
+     if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
+   }
    console.log(JSON.stringify(report,null,2));
  }catch(error){
    let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}

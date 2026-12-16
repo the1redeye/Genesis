@@ -2,7 +2,11 @@
 
 This build branch contains the candidate read-only Genesis ISO block driver for the pinned ktock/qemu-wasm 8.2.0 fork (0ef7b4e2814b231705d8371dd7997f5b72e70baf). The public upstream baseline has already passed an actual x86 BIOS/ISO boot (Actions run 49814647913). This workflow compiles the patched QEMU and attempts the guest boot via the Genesis ISO URI and WebAssembly worker mailbox, without copying the ISO into QEMU's filesystem.
 
+A separate local-ISO control attempts to boot the identical guest image on the patched binary (not a Genesis acceptance result). The Genesis tests explicitly select the read-only Genesis protocol underneath the raw format and record bounded C driver and terminal diagnostics.
+
 Two acceptance modes use a five-provider fixture with three verified replicas. Both require guest-written proof, loss of two replicas after the first actual read, a subsequent read from the survivor, and repair to three replicas. Socket mode terminates two actual provider OS processes and uses actual loopback HTTP connections; all providers are on one physical runner. Neither mode proves distributed CPU or RAM, WebRTC, production membership or consensus, or VM viewer independence.
+
+The initial V146 acceptance run 49839541179 compiled successfully and passed the bridge regressions but both real browser attempts timed out before any successful Genesis media reads. No storage failover boot was proven by that run.
 
 The workflow uses the standard public GitHub-hosted Linux runner and keeps logs only. No build binaries, caches, account credentials, or the full V145 application are committed.
 
@@ -19,6 +23,7 @@ bash build-qemu.sh
 bash smoke/make-iso.sh
 npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
 npx playwright install --with-deps chromium
+node smoke/browser-test.cjs --local-control
 node smoke/browser-test.cjs
 node smoke/browser-test.cjs --socket-peers
 ```

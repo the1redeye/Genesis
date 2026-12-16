@@ -20,7 +20,22 @@
 typedef struct GenesisISOState {
     char token[33];
     int64_t size;
+    unsigned trace_reads;
 } GenesisISOState;
+
+/* Bounded startup/protocol diagnostics for the browser acceptance build.
+ * Never log the transient session token or returned storage bytes. */
+static void genesis_trace(const char *event, int64_t a, int64_t b)
+{
+#ifdef __EMSCRIPTEN__
+    FILE *log = fopen("/genesis-driver.log", "a");
+    if (log) {
+        fprintf(log, "GENESIS_DRIVER %s %" PRId64 " %" PRId64 "\n",
+                event, a, b);
+        fclose(log);
+    }
+#endif
+}
 
 EM_JS(int, genesis_iso_read_js, (const char *token_ptr, int offset, int count, uint8_t *dest, int timeout_ms), {
     // BEGIN_GENESIS_MAILBOX_JS
@@ -66,6 +81,8 @@ static int genesis_open(BlockDriverState *bs, QDict *options, int flags, Error *
     const char *prefix = "genesis-iso://";
     char *end = NULL;
     guint64 size;
+
+    genesis_trace("open-enter", flags, filename != NULL);
     if (flags & BDRV_O_RDWR) {
         error_setg(errp, "Genesis ISO is read-only");
         return -EROFS;
@@ -100,6 +117,7 @@ static int genesis_open(BlockDriverState *bs, QDict *options, int flags, Error *
         return -EINVAL;
     }
     s->size = size;
+    genesis_trace("open-ok", s->size, 0);
     qdict_del(options, "filename");
     return 0;
 }
@@ -116,6 +134,10 @@ static int coroutine_fn genesis_pread(BlockDriverState *bs, int64_t offset,
 {
     GenesisISOState *s = bs->opaque;
     int64_t done = 0;
+    bool trace = s->trace_reads++ < 12;
+    if (trace) {
+        genesis_trace("pread-enter", offset, bytes);
+    }
     if (offset < 0 || bytes < 0 || offset > s->size || bytes > s->size - offset) {
         return -EINVAL;
     }
@@ -125,6 +147,7 @@ static int coroutine_fn genesis_pread(BlockDriverState *bs, int64_t offset,
         int ret = genesis_iso_read_js(s->token, offset + done, count, buf,
                                       GENESIS_TIMEOUT_MS);
         if (ret != 0) {
+            if (trace) { genesis_trace("pread-error", ret, offset + done); }
             return ret == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
         }
         if (qemu_iovec_from_buf(qiov, done, buf, count) != (size_t)count) {
@@ -132,6 +155,7 @@ static int coroutine_fn genesis_pread(BlockDriverState *bs, int64_t offset,
         }
         done += count;
     }
+    if (trace) { genesis_trace("pread-ok", offset, bytes); }
     return 0;
 }
 
@@ -149,5 +173,6 @@ static BlockDriver genesis_iso_driver = {
 static void genesis_iso_init(void)
 {
     bdrv_register(&genesis_iso_driver);
+    genesis_trace("registered", 0, 0);
 }
 block_init(genesis_iso_init);
