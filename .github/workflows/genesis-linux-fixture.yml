@@ -5,6 +5,12 @@ on:
     paths:
       - '.github/workflows/genesis-linux-fixture.yml'
       - 'tests/linux-iso/**'
+      - 'tests/genesis-browser-mailbox.cjs'
+      - 'genesis-qemu/overlay/genesis-iso.c'
+      - 'genesis-qemu/overlay/mailbox-host.js'
+      - 'genesis-qemu/smoke/mailbox-host.js'
+      - 'genesis-qemu/smoke/fabric-fixture.js'
+      - 'genesis-qemu/smoke/socket-client.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +20,7 @@ concurrency:
 jobs:
   linux-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install bootable ISO and native fixture verification tools
@@ -25,6 +31,16 @@ jobs:
         run: bash tests/linux-iso/prepare.sh "$RUNNER_TEMP/genesis-linux-fixture"
       - name: Verify Linux ISO boots natively and advances guest heartbeat
         run: python3 tests/linux-iso/native-control.py "$RUNNER_TEMP/genesis-linux-fixture/genesis-linux.iso"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Chromium for full Linux media failover proof
+        working-directory: genesis-qemu
+        run: |
+          npm install --no-save --package-lock=false playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Verify every Linux ISO byte through the actual browser WASM instance after two provider failures
+        run: node tests/genesis-browser-mailbox.cjs --iso "$RUNNER_TEMP/genesis-linux-fixture/genesis-linux.iso"
       - name: No persisted binary artifacts
         if: always()
         run: echo "Fixture control uses the runner only; no guest image or executable artifacts uploaded."

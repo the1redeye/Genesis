@@ -6,11 +6,14 @@
  *
  * Run after installing Playwright in genesis-qemu:
  *   node tests/genesis-browser-mailbox.cjs
+ * Real Linux media mode (after tests/linux-iso/prepare.sh and native control):
+ *   node tests/genesis-browser-mailbox.cjs --iso /path/to/genesis-linux.iso
  * Optional: GENESIS_CHROMIUM_EXECUTABLE=/path/to/chromium
  */
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const http=require('node:http');
+const {createHash}=require('node:crypto');
 const path=require('node:path');
 const {createRequire}=require('node:module');
 const qemu=path.resolve(__dirname,'../genesis-qemu');
@@ -18,6 +21,19 @@ const smoke=path.join(qemu,'smoke');
 const requireSmoke=createRequire(path.join(smoke,'browser-test.cjs'));
 const {chromium}=requireSmoke('playwright');
 const {createSocketHarness}=require(path.join(smoke,'socket-harness.cjs'));
+const arg=process.argv.indexOf('--iso');
+let realISO=null,isoManifest=null;
+if(arg!==-1){
+  assert.ok(process.argv[arg+1],'--iso requires the generated Linux fixture');
+  const fixture=path.resolve(process.argv[arg+1]);
+  realISO=fs.readFileSync(fixture);
+  isoManifest=JSON.parse(fs.readFileSync(fixture.replace(/\.iso$/i,'.json'),'utf8'));
+  assert.equal(isoManifest.native_control_passed,true,'Linux fixture must first pass native CD boot');
+  assert.equal(isoManifest.source_sha256,'774a47b91d1dc8a20fbd8b9b7570aaa3e770752a79f91220a6b85cc654e82ad6');
+  assert.equal(realISO.length,isoManifest.iso_bytes);
+  assert.ok(realISO.length<=64*1024*1024&&realISO.length%2048===0&&realISO.length>131072);
+  assert.equal(createHash('sha256').update(realISO).digest('hex'),isoManifest.iso_sha256,'Linux fixture hash mismatch');
+}
 
 const source=fs.readFileSync(path.join(qemu,'overlay/genesis-iso.c'),'utf8');
 const start='// BEGIN_GENESIS_MAILBOX_JS',end='// END_GENESIS_MAILBOX_JS';
@@ -64,9 +80,9 @@ onmessage=async ({data:message})=>{
     const tokenBytes=new TextEncoder().encode(token);HEAPU8.set(tokenBytes);HEAPU8[tokenBytes.length]=0;
     const before=HEAPU8.slice();
     const ret=moduleInstance.exports.read(0,offset,count,dest,timeout);
-    const data=ret===0?Array.from({length:count},(_,i)=>moduleInstance.exports.byteAt(dest+i)):null;
+    const data=ret===0?Uint8Array.from({length:count},(_,i)=>moduleInstance.exports.byteAt(dest+i)):null;
     const unchanged=HEAPU8.every((v,i)=>v===before[i]);
-    postMessage({sequence:++sequence,ret,data,unchanged,sharedMemory:memory.buffer instanceof SharedArrayBuffer,isolated:crossOriginIsolated});
+    postMessage({sequence:++sequence,ret,data,unchanged,sharedMemory:memory.buffer instanceof SharedArrayBuffer,isolated:crossOriginIsolated},data?[data.buffer]:[]);
   }catch(e){postMessage({error:String(e)});}
 };
 `;
@@ -77,6 +93,7 @@ const assets={
   '/socket-client.mjs':['text/javascript',fs.readFileSync(path.join(smoke,'socket-client.mjs'))],
   '/worker.js':['text/javascript',workerScript]
 };
+if(realISO)assets['/fixture.iso']=['application/octet-stream',realISO];
 const server=http.createServer((req,res)=>{
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
@@ -102,14 +119,25 @@ async function main(){
     page=await browser.newPage();
     page.setDefaultTimeout(30000);
     await page.goto(origin,{waitUntil:'load'});
+    if(realISO)console.log('GENESIS_LINUX_MEDIA_TEST_START',realISO.length,isoManifest.iso_sha256);
     const prepared=await page.evaluate(async settings=>{
       if(!crossOriginIsolated)throw Error('Page not cross-origin isolated');
       const {createSocketNodes,seedSocketMedia}=await import('/socket-client.mjs');
       const reads=[];
       const nodes=createSocketNodes(settings,{onRead:n=>reads.push(n.id)});
-      const bytes=Uint8Array.from({length:131072},(_,i)=>(i*17+3)&255);
-      bytes.set([1,67,68,48,48,49,1],32768);
+      let bytes;
+      if(settings.fixture){
+        const r=await fetch('/fixture.iso');
+        if(!r.ok)throw Error('Verified Linux fixture unavailable');
+        bytes=new Uint8Array(await r.arrayBuffer());
+      }else{
+        bytes=Uint8Array.from({length:131072},(_,i)=>(i*17+3)&255);
+        bytes.set([1,67,68,48,48,49,1],32768);
+      }
       const hash=await digest(bytes);
+      if(settings.fixture&&(bytes.length!==settings.fixture.size||hash!==settings.fixture.hash))
+        throw Error('Linux fixture integrity mismatch in browser');
+      console.log('Genesis media verified',bytes.length,hash);
       await seedSocketMedia(nodes[0],hash,bytes);
       const replicas=(await repairBoot(nodes,hash)).ready;
       const api=createV144ISO({
@@ -170,9 +198,10 @@ async function main(){
         },
         close(){worker.terminate();session.close();restoreWorkerBridge();}
       };
-      return {isolated:crossOriginIsolated,replicas};
-    },{token:cfg.token,providers:cfg.providers});
+      return {isolated:crossOriginIsolated,replicas,size:bytes.length,hash};
+    },{token:cfg.token,providers:cfg.providers,fixture:realISO?{size:realISO.length,hash:isoManifest.iso_sha256}:null});
     check(prepared.isolated,'Actual Chromium cross-origin isolation enabled');
+    if(realISO)check(prepared.size===realISO.length&&prepared.hash===isoManifest.iso_sha256,'Browser verifies exact native-tested Linux ISO digest');
     check(prepared.replicas===3,'Three verified replicas seeded across real provider processes');
     const transports=await page.evaluate(async ()=>{
       const out=[];
@@ -191,15 +220,31 @@ async function main(){
     check(surviving.length===1&&surviving[0]==='provider-2','Only one verified storage replica remains reachable');
     const next=await page.evaluate(()=>window.probe.read(32768,2048));
     check(next.ret===0&&next.exact&&next.sequence===2&&next.mailboxCalls===2&&next.providers.length===1&&next.providers[0]==='provider-2','Same live browser Worker and WASM instance reads exact bytes from surviving provider');
-    const invalid=await page.evaluate(()=>window.probe.read(131071,2));
-    check(invalid.ret===-5&&invalid.unchanged&&invalid.sequence===3,'Out-of-bounds read fails closed without changing WASM memory');
+    let sequence=next.sequence,fullIsoBytesVerifiedAfterLoss=0;
+    if(realISO){
+      // Read every byte through the same WASM instance from the only surviving
+      // provider. The browser compares the returned bytes with the pinned ISO,
+      // not with another value generated by the provider.
+      const block=256*1024;
+      for(let offset=0;offset<prepared.size;offset+=block){
+        const count=Math.min(block,prepared.size-offset);
+        const r=await page.evaluate(({offset,count})=>window.probe.read(offset,count,{timeout:10000}),{offset,count});
+        assert.ok(r.ret===0&&r.exact&&r.sequence===++sequence&&r.providers.length===1&&r.providers[0]==='provider-2',JSON.stringify({offset,count,result:r}));
+        fullIsoBytesVerifiedAfterLoss+=count;
+        if(fullIsoBytesVerifiedAfterLoss%(4*1024*1024)===0||fullIsoBytesVerifiedAfterLoss===prepared.size)
+          console.log('GENESIS_LINUX_MEDIA_VERIFIED_BYTES',fullIsoBytesVerifiedAfterLoss,'/',prepared.size);
+      }
+      check(fullIsoBytesVerifiedAfterLoss===prepared.size,'Every byte of Linux ISO verified through WASM from one surviving provider');
+    }
+    const invalid=await page.evaluate(size=>window.probe.read(size-1,2),prepared.size);
+    check(invalid.ret===-5&&invalid.unchanged&&invalid.sequence===++sequence,'Out-of-bounds read fails closed without changing WASM memory');
     const timeout=await page.evaluate(()=>window.probe.read(0,512,{token:'0'.repeat(32),timeout:100}));
-    check(timeout.ret===-110&&timeout.unchanged&&timeout.sequence===4,'Unroutable mailbox request times out without changing WASM memory');
+    check(timeout.ret===-110&&timeout.unchanged&&timeout.sequence===++sequence,'Unroutable mailbox request times out without changing WASM memory');
     const repaired=await page.evaluate(()=>window.probe.repair());
     check(repaired===3,'Restore three verified copies from surviving process');
     const last=await page.evaluate(()=>window.probe.read(32768,2048));
-    check(last.ret===0&&last.exact&&last.sequence===5,'Same WASM instance continues reading after replica repair');
-    const report={passed:checks.length,checks,browser:browser.version(),browserExecuted:true,wasmImportExecuted:true,actualProviderTerminations:killed.terminated.length,replicasBefore:prepared.replicas,replicasAfterLoss:surviving.length,replicasAfterRepair:repaired,qemuGuestExecuted:false,physicalDevices:1};
+    check(last.ret===0&&last.exact&&last.sequence===++sequence,'Same WASM instance continues reading after replica repair');
+    const report={passed:checks.length,checks,browser:browser.version(),browserExecuted:true,wasmImportExecuted:true,actualProviderTerminations:killed.terminated.length,replicasBefore:prepared.replicas,replicasAfterLoss:surviving.length,replicasAfterRepair:repaired,mediaKind:realISO?'native-tested-linux-iso':'synthetic',mediaBytes:prepared.size,mediaSha256:prepared.hash,fullIsoBytesVerifiedAfterLoss,qemuGuestExecuted:false,physicalDevices:1};
     console.log(JSON.stringify(report,null,2));
   }finally{
     if(page)await page.evaluate(()=>window.probe?.close()).catch(()=>{});
