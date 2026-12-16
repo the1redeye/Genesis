@@ -28,11 +28,12 @@ const server=http.createServer((req,res)=>{
     page=await browser.newPage();
     page.on('console',m=>console.log(m.type()+': '+m.text()));
     page.on('pageerror',e=>console.error('PAGE ERROR:',e.message));
+    page.on('requestfailed',r=>console.error('REQUEST FAILED:',r.url(),r.failure()?.errorText));
     await page.goto('http://127.0.0.1:'+server.address().port+'/',{waitUntil:'domcontentloaded'});
     await page.waitForFunction(()=>['passed','failed'].includes(window.upstreamBoot?.stage),null,{timeout:210000});
     const r=await page.evaluate(()=>window.upstreamBoot);
     console.log(JSON.stringify(r));
-    assert.equal(r.stage,'passed');assert.equal(r.booted,true);assert.equal(r.ptyReady,true);
+    assert.equal(r.stage,'passed');assert.equal(r.booted,true);assert.equal(r.ptyReady,true);assert.equal(r.moduleReady,true);assert.equal(r.guestVcpus,1);assert.equal(r.tcgThreadMode,'multi');assert.ok(r.guestProof.includes('UPSTREAM_QEMU_X86_BOOT_OK\n'));
     console.log('UPSTREAM_QEMU_X86_BOOT_OK');
   }catch(e){
     console.error(e);

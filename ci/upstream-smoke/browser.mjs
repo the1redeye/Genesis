@@ -30,10 +30,13 @@ try{
   const names=['bios-256k.bin','bios.bin','vgabios-stdvga.bin','vgabios.bin','kvmvapic.bin','linuxboot_dma.bin','efi-virtio.rom'];
   const roms=await Promise.all(names.map(async n=>[n,await fetchBytes('/qemu/rom/'+n)]));
   const iso=await fetchBytes('/probe.iso');
+  // The upstream wasm32 backend initializes per-thread translation state only in MTTCG.
+  // A one-vCPU guest must still use the MTTCG execution path.
+  result.tcgThreadMode='multi';result.guestVcpus=1;
   result.stage='running';report();
   const mod=await createQEMU({
     pty:slave,
-    arguments:['-M','pc','-m','64M','-smp','1','-accel','tcg,thread=single,tb-size=64',
+    arguments:['-M','pc','-m','64M','-smp','1','-accel','tcg,thread=multi,tb-size=64',
       '-display','none','-monitor','none','-serial','none','-parallel','none','-nic','none',
       '-no-reboot','-L','/rom','-boot','once=d','-debugcon','file:/proof.log',
       '-global','isa-debugcon.iobase=0xe9',
@@ -45,10 +48,12 @@ try{
     printErr:s=>console.warn('QEMU:',s),
     onAbort:e=>fail('QEMU aborted: '+e)
   });
+  result.moduleReady=true;report();
   const until=performance.now()+180000;
   while(performance.now()<until&&result.stage!=='failed'){
     let proof='';
     try{proof=mod.FS.readFile('/proof.log',{encoding:'utf8'});}catch{}
+    result.guestProof=proof.slice(-512);
     if(proof.includes(marker)){result.booted=true;result.stage='passed';report();break;}
     await new Promise(resolve=>setTimeout(resolve,200));
   }
