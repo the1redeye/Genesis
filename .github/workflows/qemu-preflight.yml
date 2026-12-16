@@ -1,0 +1,21 @@
+name: Upstream QEMU WebAssembly preflight
+on:
+  push:
+    branches: [genesis-v146-build]
+    paths: ['.github/workflows/qemu-preflight.yml', 'ci/qemu-preflight.sh']
+permissions:
+  contents: read
+concurrency:
+  group: qemu-preflight
+  cancel-in-progress: true
+jobs:
+  upstream-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned upstream QEMU x86_64 with Emscripten
+        run: bash ci/qemu-preflight.sh
+      - name: No stored artifacts
+        if: always()
+        run: echo "Preflight logs only. No artifacts or caches are uploaded."
