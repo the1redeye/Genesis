@@ -1,0 +1,37 @@
+name: Genesis Chromium WASM mailbox acceptance
+on:
+  push:
+    branches: [genesis-v146-build]
+    paths:
+      - '.github/workflows/genesis-browser-mailbox.yml'
+      - 'tests/genesis-browser-mailbox.cjs'
+      - 'genesis-qemu/overlay/genesis-iso.c'
+      - 'genesis-qemu/overlay/mailbox-host.js'
+      - 'genesis-qemu/overlay/test_mailbox.cjs'
+      - 'genesis-qemu/overlay/socket-provider.cjs'
+      - 'genesis-qemu/smoke/fabric-fixture.js'
+      - 'genesis-qemu/smoke/mailbox-host.js'
+      - 'genesis-qemu/smoke/socket-client.mjs'
+      - 'genesis-qemu/smoke/socket-harness.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis-chromium-mailbox
+  cancel-in-progress: true
+jobs:
+  browser-mailbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser runtime
+        working-directory: genesis-qemu
+        run: |
+          npm install --no-save --package-lock=false playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Execute actual browser WASM mailbox through real provider processes
+        run: node tests/genesis-browser-mailbox.cjs
