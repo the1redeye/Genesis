@@ -38,6 +38,11 @@ jobs:
         run: |
           mkdir -p build-output
           set -o pipefail
+          # Public-only registry access; never inherit runner/user Docker login state.
+          export DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP:?}/genesis-public-docker.XXXXXX")"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
+          unset DOCKER_AUTH_CONFIG
           bash build-qemu.sh 2>&1 | tee build-output/build.log
       - name: Create and verify BIOS-bootable test ISO
         run: |

@@ -27,7 +27,8 @@ IMAGE="genesis-qemu-build:8.2.0-0ef7b4e"
 # Dockerfile copy. QEMU's actual pinned source is unchanged by this repair.
 python3 "$ROOT/overlay/test_zlib_fetch.py"
 python3 "$ROOT/overlay/patch-dockerfile.py" "$SRC/Dockerfile" "$ROOT/.build/qemu-pinned.Dockerfile"
-docker build --progress=plain -t "$IMAGE" - < "$ROOT/.build/qemu-pinned.Dockerfile"
+python3 "$ROOT/overlay/test_build_image.py"
+bash "$ROOT/overlay/build-image.sh" "$IMAGE" "$ROOT/.build/qemu-pinned.Dockerfile"
 CONTAINER="$(docker run --detach --rm -v "$SRC":/qemu:rw "$IMAGE")"
 cleanup(){ docker stop "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT

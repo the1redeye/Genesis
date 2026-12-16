@@ -8,6 +8,8 @@ Two acceptance modes use a five-provider fixture with three verified replicas. B
 
 The initial V146 acceptance run 49839541179 compiled successfully and passed the bridge regressions but both real browser attempts timed out before any successful Genesis media reads. No storage failover boot was proven by that run.
 
+Run 49897829479 (attempts 1 and 2) passed the bridge regressions but Docker Hub refused authorization for the upstream external Dockerfile frontend before QEMU compilation. The public CI configuration now uses isolated anonymous Docker credentials. If the exact frontend authorization error recurs, the build retries once using built-in BuildKit, preserving every build instruction and pinned dependency version. Neither failed attempt ran the browser acceptance tests.
+
 The workflow uses the standard public GitHub-hosted Linux runner and keeps logs only. No build binaries, caches, account credentials, or the full V145 application are committed.
 
 Run locally from this directory with Docker, Git, Python, Node, binutils, xorriso, and Playwright prerequisites:
