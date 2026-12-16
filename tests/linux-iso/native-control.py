@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 import shutil
@@ -17,10 +19,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("iso", type=Path)
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--writable", action="store_true")
     args = parser.parse_args()
     iso = args.iso.resolve()
     manifest = iso.with_suffix(".json")
     report = json.loads(manifest.read_text())
+    if bool(report.get("writable_probe", False)) != args.writable:
+        raise RuntimeError("Fixture and requested writable control disagree")
     image = iso.read_bytes()
     if hashlib.sha256(image).hexdigest() != report["iso_sha256"] or len(image) != report["iso_bytes"]:
         raise RuntimeError("ISO differs from generated manifest")
@@ -36,6 +41,16 @@ def main():
             "-display", "none", "-monitor", "none", "-parallel", "none", "-nic", "none",
             "-no-reboot", "-serial", f"file:{serial}", "-boot", "once=d",
             "-drive", f"file={iso},format=raw,if=ide,index=2,media=cdrom,readonly=on"]
+    disk_tmp = tempfile.TemporaryDirectory(prefix="genesis-native-disk-") if args.writable else None
+    first = bytes((i*31+73)%256 for i in range(4096))
+    second = bytes((i*17+91)%256 for i in range(4096))
+    gate = bytes((i*7+33)%256 for i in range(4096))
+    gate_sent = False
+    if args.writable:
+        disk_path = Path(disk_tmp.name)/"scratch.raw"
+        with disk_path.open("wb") as disk:
+            disk.truncate(1024*1024)
+        argv += ["-drive", f"file={disk_path},format=raw,if=ide,index=0,media=disk,cache=none"]
     # In particular, no -kernel or -initrd bypass of the CD-ROM boot path.
     with debug.open("wb") as log:
         vm = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
@@ -46,11 +61,31 @@ def main():
                 marker, beats = verify_serial(data)
                 if "GENESIS_LINUX_PROBE_FAILED" in data:
                     raise RuntimeError("Guest reported wrong architecture or PID")
-                if marker and len(beats) >= 3 and beats[-3:] == list(range(beats[-3], beats[-3]+3)):
+                writable_done = not args.writable
+                if args.writable and "GENESIS_DISK_FIRST_WRITE_OK" in data:
+                    with disk_path.open("r+b", buffering=0) as disk:
+                        disk.seek(65536)
+                        if disk.read(4096) != first:
+                            raise RuntimeError("Native guest first payload differs")
+                        if not gate_sent:
+                            disk.seek(131072)
+                            if disk.read(4096) != bytes(4096):
+                                raise RuntimeError("Second payload written before gate")
+                            disk.seek(196608)
+                            disk.write(gate)
+                            os.fsync(disk.fileno())
+                            gate_sent = True
+                        if "GENESIS_DISK_SECOND_WRITE_OK" in data:
+                            disk.seek(131072)
+                            if disk.read(4096) != second:
+                                raise RuntimeError("Native guest second payload differs")
+                            writable_done = True
+                if writable_done and marker and len(beats) >= 3 and beats[-3:] == list(range(beats[-3], beats[-3]+3)):
                     if vm.poll() is not None:
                         raise RuntimeError("Guest exited before its live heartbeat was validated")
                     report.update(native_control_passed=True, kernel=marker[1], guest_arch="x86_64",
                                   guest_pid=1, heartbeat_sequences=beats[-3:],
+                                  writable_native_control_passed=args.writable,
                                   qemu_wasm_booted=False, genesis_storage_booted=False)
                     print("\n".join(data.splitlines()[-30:]))
                     print(json.dumps(report,indent=2))
@@ -69,6 +104,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     vm.kill()
                     vm.wait()
+            if disk_tmp: disk_tmp.cleanup()
             if not report.get("native_control_passed"):
                 print("SERIAL TAIL:", serial.read_text(errors="replace")[-12000:] if serial.exists() else "(no serial log)")
                 print("QEMU TAIL:", debug.read_text(errors="replace")[-4000:])

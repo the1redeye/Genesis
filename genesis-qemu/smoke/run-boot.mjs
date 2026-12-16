@@ -4,7 +4,9 @@ import createQEMU from '/qemu/out.js';
 import {createSocketNodes,seedSocketMedia} from './socket-client.mjs';
 import {readLinuxProof,requireStorageBootProof,requireRepairHeartbeat} from './boot-proof.mjs';
 const params=new URLSearchParams(location.search);
-const mode=params.get('providers'),linuxMode=params.get('guest')==='linux';
+const mode=params.get('providers'),writableMode=params.get('guest')==='linux-disk';
+const linuxMode=params.get('guest')==='linux'||writableMode;
+const fixtureBase=writableMode?'/fixtures-writable/':'/fixtures/';
 const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
 const socketMode=mode==='socket',localMode=mode==='local-control';
 const marker='GENESIS_V146_BOOTED\n';
@@ -16,8 +18,8 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let session,mod,terminal,restoreWorkerBridge;
-const redact=s=>String(s).replace(/genesis-iso:\/\/[0-9a-f]{32}\//g,'genesis-iso://[session]/');
+let session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
     const b=terminal.buffer.active,lines=[];
@@ -43,19 +45,21 @@ try {
   terminal.loadAddon(master);
   if(typeof slave?.onSignal!=='function')throw Error('PTY slave onSignal API missing');
   report.ptyReady=true;display();
-  const response=await fetch('/fixtures/'+fixtureName);
+  const response=await fetch(fixtureBase+fixtureName);
   if(!response.ok)throw Error('Boot fixture download failed');
   const bytes=new Uint8Array(await response.arrayBuffer());
   // The committed image hash must remain in scope until replica repair finishes.
   const hash=await digest(bytes);
   report.isoBytes=bytes.length;report.isoSha256=hash;
   if(linuxMode){
-    const r=await fetch('/fixtures/genesis-linux.json');
+    const r=await fetch(fixtureBase+'genesis-linux.json');
     if(!r.ok)throw Error('Missing Linux ISO manifest');
     const manifest=await r.json();
     if(manifest.iso_bytes!==bytes.length||manifest.iso_sha256!==hash||
        manifest.native_control_passed!==true||manifest.source_sha256!=='774a47b91d1dc8a20fbd8b9b7570aaa3e770752a79f91220a6b85cc654e82ad6')
       throw Error('Linux fixture failed pinned media/native control verification');
+    if(writableMode&&(!manifest.writable_probe||manifest.writable_native_control_passed!==true))
+      throw Error('Writable guest fixture not natively verified');
     report.fixtureNativeControl=true;
     report.expectedKernel=manifest.kernel;
   }
@@ -125,6 +129,12 @@ try {
       }catch(error){report.mailboxFailures++;report.lastMailboxError=redact(error?.message||error);display();throw error;}
     }});
   }
+  if(writableMode){
+    if(!socketMode)throw Error('Writable acceptance requires socket-connected ISO and disk providers');
+    const {prepareWritableProbe}=await import('/storage/qemu/writable-acceptance.mjs');
+    writableProbe=await prepareWritableProbe();
+    report.writable=writableProbe.report;
+  }
   // BIOS files only are copied to QEMU's virtual FS. The ISO itself is never
   // inserted into that FS; QEMU can obtain it only through genesis-iso:.
   // The separately reported local-control mode deliberately mounts the exact same ISO.
@@ -140,7 +150,8 @@ try {
        '-no-reboot','-L','/rom','-boot','once=d',
        ...(!linuxMode?['-debugcon','file:/genesis-debug.log','-global','isa-debugcon.iobase=0xe9']:[]),
        '-drive',localMode?'file=/'+fixtureName+',format=raw,if=ide,index=2,media=cdrom,readonly=on':
-         'file.driver=genesis-iso,file.filename='+session.uri+',format=raw,if=ide,index=2,media=cdrom,readonly=on'],
+         'file.driver=genesis-iso,file.filename='+session.uri+',format=raw,if=ide,index=2,media=cdrom,readonly=on',
+       ...(writableMode?['-drive','file.driver=genesis-disk,file.filename='+writableProbe.uri+',format=raw,if=ide,index=0,media=disk,cache=writeback']:[])],
     locateFile:(name)=>'/qemu/'+name,
     mainScriptUrlOrBlob:location.origin+'/qemu/out.js',
     preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);}],
@@ -154,6 +165,7 @@ try {
   report.tcgThreadMode='multi';report.guestVcpus=1;
   report.stage='qemu-running';display();
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
+  if(writableProbe)restoreDiskBridge=writableProbe.install();
   mod=await createQEMU(options);
   report.moduleReady=true;display();
   const deadline=performance.now()+(linuxMode?600000:180000);
@@ -196,7 +208,9 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
-        report.booted=true;report.stage='passed';break;
+        if(!writableMode||await writableProbe.advance(debug,proof.heartbeats)){
+          report.booted=true;report.stage='passed';break;
+        }
       }
     }
     display();
@@ -206,4 +220,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{session?.close();restoreWorkerBridge?.();}
+finally{writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();}

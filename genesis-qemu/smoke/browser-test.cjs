@@ -3,11 +3,13 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
-const linuxMode=process.argv.includes('--linux-iso');
+const writableMode=process.argv.includes('--writable-disk');
+const linuxMode=process.argv.includes('--linux-iso')||writableMode;
+assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
-let harness;
+let harness,durableHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke')};
+const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -23,6 +25,13 @@ const server=http.createServer(async(req,res)=>{
       // This HTTP service binds to loopback and is only for this acceptance test.
       if(!harness.authorizeControl(req.headers['x-genesis-test-control'])){res.writeHead(403);return res.end('Forbidden');}
       const result=await harness.failTwo();res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
+    }
+    if(pathname==='/test-durable-config'&&writableMode&&durableHarness&&req.method==='GET'){
+      res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');return res.end(JSON.stringify(durableHarness.config()));
+    }
+    if(pathname==='/test-durable-failure'&&writableMode&&durableHarness&&req.method==='POST'){
+      if(!durableHarness.authorize(req.headers['x-genesis-test-control'])){res.writeHead(403);return res.end('Forbidden');}
+      const result=await durableHarness.failTwo();res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
     }
     if(Object.hasOwn(vendorFiles,pathname)){
       const file=vendorFiles[pathname];
@@ -43,18 +52,22 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{
  let browser,page;
  const logs=[];
- const reportName=(linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
- const logName=(linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
+ const reportName=(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
+   if(writableMode){
+     const {createDurableHarness}=await import('../../genesis-storage/qemu/provider-harness.mjs');
+     durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
+   }
    browser=await chromium.launch({headless:true});
    page=await browser.newPage();
    page.on('console',m=>logs.push(m.type()+': '+m.text()));
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
-   const query=new URLSearchParams({providers:localMode?'local-control':socketMode?'socket':'in-process',guest:linuxMode?'linux':'bios'});
+   const query=new URLSearchParams({providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
@@ -83,6 +96,17 @@ const server=http.createServer(async(req,res)=>{
      }
      if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
    }
+   if(writableMode){
+     const w=report.writable;
+     assert.equal(w.stage,'passed');assert.equal(w.firstWriteBytes,4096);assert.equal(w.firstReadBytesAfterLoss,4096);assert.equal(w.secondWriteBytes,4096);
+     assert.equal(w.replicasBefore,3);assert.equal(w.replicasAfterLoss,1);assert.equal(w.replicasAfterRepair,3);
+     assert.equal(new Set(w.terminatedProviderPids).size,2);
+     assert.ok(w.directReadSeqAfterLoss>=w.directReadSeqAtLoss+2);
+     assert.ok(w.finalReceipt.generation>w.gateReceipt.generation);
+     assert.ok(w.finalGuestHeartbeat>=w.guestHeartbeatAtRepair+2);
+     assert.ok(w.guestFlushes>=2);
+     console.log('GENESIS_QEMU_LINUX_WRITABLE_DISK_PASSED');
+   }
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
    console.log(JSON.stringify(report,null,2));
  }catch(error){
@@ -92,7 +116,7 @@ const server=http.createServer(async(req,res)=>{
  }finally{
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
-   for(const line of logs.slice(-100))console.log(line.replace(/genesis-iso:\/\/[0-9a-f]{32}\//g,'genesis-iso://[session]/'));
-   await browser?.close();await harness?.close();server.close();
+   for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
+   await browser?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

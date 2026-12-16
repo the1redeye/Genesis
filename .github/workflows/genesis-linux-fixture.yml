@@ -31,6 +31,10 @@ jobs:
         run: bash tests/linux-iso/prepare.sh "$RUNNER_TEMP/genesis-linux-fixture"
       - name: Verify Linux ISO boots natively and advances guest heartbeat
         run: python3 tests/linux-iso/native-control.py "$RUNNER_TEMP/genesis-linux-fixture/genesis-linux.iso"
+      - name: Independently verify the direct-I/O writable Linux fixture natively
+        run: |
+          bash tests/linux-iso/prepare.sh "$RUNNER_TEMP/genesis-writable-fixture" --writable
+          python3 tests/linux-iso/native-control.py "$RUNNER_TEMP/genesis-writable-fixture/genesis-linux.iso" --writable
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

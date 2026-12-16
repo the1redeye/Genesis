@@ -42,3 +42,25 @@ python3 ../tests/linux-iso/native-control.py build-output/smoke/genesis-linux.is
 node smoke/browser-test.cjs --linux-iso --local-control
 node smoke/browser-test.cjs --linux-iso --socket-peers
 ```
+
+## Writable disk follow-on
+
+Run 49904999738 passed actual Linux CD boot through the Genesis ISO driver:
+11,814 successful reads, 11,813 after two provider processes terminated,
+zero mailbox failures, replica count 3 to 1 to 3, and Linux PID-1 heartbeat
+3 before repair, 21 at completion, and 23 after. No guest restart was needed.
+
+The next build also links the separate `genesis-disk` protocol candidate from
+`genesis-storage/qemu/` and adds a native-verified instrumented Linux fixture
+that performs real aligned direct disk writes, flushes and reads. The combined
+test proves post-loss reads and resumed guest writes only if its entire
+acceptance passes. This new full-build proof is pending; see
+`genesis-storage/README.md` for the protocol's current limits.
+
+Local run after building both drivers and preparing the writable fixture:
+
+```sh
+bash ../tests/linux-iso/prepare.sh build-output/writable --writable
+python3 ../tests/linux-iso/native-control.py build-output/writable/genesis-linux.iso --writable
+node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
+```

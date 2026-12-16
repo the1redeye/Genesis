@@ -2,7 +2,13 @@ name: Genesis QEMU ISO fabric acceptance
 on:
   push:
     branches: [genesis-v146-build]
-    paths: ['genesis-qemu/**', 'tests/linux-iso/**', '.github/workflows/genesis-qemu.yml']
+    paths:
+      - 'genesis-qemu/**'
+      - 'tests/linux-iso/**'
+      - 'genesis-storage/disk.mjs'
+      - 'genesis-storage/provider.mjs'
+      - 'genesis-storage/qemu/**'
+      - '.github/workflows/genesis-qemu.yml'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +41,9 @@ jobs:
           node overlay/test_socket_peers.cjs
           node smoke/test_socket_harness.cjs
           node smoke/test_boot_proof.mjs
-      - name: Compile pinned QEMU fork with Genesis ISO protocol
+          bash ../genesis-storage/qemu/test-driver.sh
+          node ../genesis-storage/qemu/test-writable-acceptance.mjs
+      - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |
           mkdir -p build-output
@@ -57,6 +65,12 @@ jobs:
         run: |
           bash ../tests/linux-iso/prepare.sh build-output/smoke
           python3 ../tests/linux-iso/native-control.py build-output/smoke/genesis-linux.iso
+      - name: Prepare and natively verify the writable Linux fixture
+        id: writable_fixture
+        if: always() && steps.compile.outcome == 'success'
+        run: |
+          bash ../tests/linux-iso/prepare.sh build-output/writable --writable
+          python3 ../tests/linux-iso/native-control.py build-output/writable/genesis-linux.iso --writable
       - name: Install browser test dependencies
         id: browser_setup
         if: always() && steps.compile.outcome == 'success'
@@ -79,6 +93,9 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
+      - name: Boot Linux from Genesis CD and exercise writable disk across two real provider losses and repair
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
+        run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: No persisted build artifacts
         if: always()
         run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."

@@ -20,12 +20,18 @@ export function installGenesisDiskWorkerBridge(){
   globalThis.Worker=DiskWorker;
   return ()=>{if(globalThis.Worker===DiskWorker)globalThis.Worker=Original;};
 }
-export async function createGenesisDiskMailbox({receipt,providers}){
+export async function createGenesisDiskMailbox({receipt,providers,onOperation=()=>{},controlGateOffset=null}){
   const browser=typeof window!=='undefined';
   if(browser&&!crossOriginIsolated)throw Error('Disk requires cross-origin isolation');
   if(!Array.isArray(providers)||providers.length!==3||new Set(providers.map(p=>p.id)).size!==3)throw Error('Three distinct providers required');
   let peers=[...providers],current=Object.freeze({...receipt});
   const {size}=await describeDisk(current,peers);
+  if(controlGateOffset!==null&&(!Number.isSafeInteger(controlGateOffset)||controlGateOffset<0||controlGateOffset%4096||controlGateOffset+4096>size))
+    throw Error('Invalid test gate offset');
+  let repaired=false,gateWritten=false;
+  // Diagnostics only; successful I/O must not depend on a reporting callback.
+  function observed(m){try{onOperation({op:m.op,offset:m.offset,length:m.length,generation:current.generation});}catch{}}
+
   const token=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');
   const channel=browser?null:new BroadcastChannel('genesis-disk-v146:'+token);
   let closed=false,tail=Promise.resolve();
@@ -60,7 +66,7 @@ export async function createGenesisDiskMailbox({receipt,providers}){
         if(m.op==='read'){
           const bytes=await readDisk(current,m.offset,m.length,peers);
           if(closed||bytes.length!==m.length)throw Error('Incomplete disk read');
-          if(Atomics.load(flag,0)===0){new Uint8Array(m.buffer,4).set(bytes);finish(flag,1);}
+          if(Atomics.load(flag,0)===0){new Uint8Array(m.buffer,4).set(bytes);if(finish(flag,1))observed(m);}
         }else if(m.op==='write'){
           const candidate=await writeDisk(current,m.offset,payload,peers);
           // A timed-out worker must never have its rejected write silently
@@ -68,13 +74,13 @@ export async function createGenesisDiskMailbox({receipt,providers}){
           // Elect completion atomically, then publish synchronously before
           // the event loop can handle any subsequent worker request.
           if(!closed&&Atomics.compareExchange(flag,0,0,1)===0){
-            current=candidate;Atomics.notify(flag,0);
+            current=candidate;observed(m);Atomics.notify(flag,0);
           }
         }else{
           // Write-through: all previous successful writes are durable. Flush
           // verifies the exact current generation on every configured replica.
           await Promise.all(peers.map(p=>inspectReplica(current,p)));
-          if(!closed)finish(flag,1);
+          if(!closed&&finish(flag,1))observed(m);
         }
       });
     }catch{finish(flag,-1);}
@@ -90,8 +96,20 @@ export async function createGenesisDiskMailbox({receipt,providers}){
       const recovered=await repairDisk(current,peers,replacement);
       if(closed)throw Error('Disk session closed');
       if(recovered.manifest!==current.manifest)throw Error('Repair changed current disk receipt');
-      peers=replacement;return recovered;
+      peers=replacement;repaired=true;return recovered;
     });},
+    // Test-only reserved control block; never counts as a guest write.
+    // It cannot be written until a repair has completed, or written twice.
+    writeControlGate(data){
+      if(controlGateOffset===null||!(data instanceof Uint8Array)||data.length!==4096)throw Error('No configured test gate');
+      const payload=data.slice();
+      return queue(async()=>{
+        if(!repaired||gateWritten)throw Error('Test gate requires completed repair and is single-use');
+        const candidate=await writeDisk(current,controlGateOffset,payload,peers);
+        if(closed)throw Error('Disk session closed');
+        current=candidate;gateWritten=true;return current;
+      });
+    },
     idle:()=>tail,
     close(){if(closed)return;closed=true;if(browser)sessions.delete(token);channel?.close();
       for(const flag of pending.values())finish(flag,-1);}

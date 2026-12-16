@@ -2,7 +2,10 @@
 # Prepare a real BIOS-bootable Linux ISO for the next Genesis/QEMU acceptance.
 # The upstream Tiny Core kernel and original initramfs bytes are preserved.
 set -euo pipefail
-OUT="${1:?Usage: prepare.sh OUTPUT_DIRECTORY}"
+OUT="${1:?Usage: prepare.sh OUTPUT_DIRECTORY [--writable]}"
+WRITABLE=0
+if [[ "${2:-}" == --writable ]]; then WRITABLE=1; elif [[ -n "${2:-}" ]]; then exit 2; fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 TMP="$(mktemp -d)"
@@ -49,6 +52,10 @@ while :; do
   /bin/busybox sleep 1
 done
 SH
+if [[ "$WRITABLE" == 1 ]]; then
+  # Actual x86_64 PID-1 program with aligned direct block I/O and fsync.
+  gcc -static -Os -s -Wall -Wextra -Werror "$ROOT/writable-probe.c" -o "$TMP/init/genesis-probe-init"
+fi
 chmod 755 "$TMP/init/genesis-probe-init"
 (cd "$TMP/init"; printf '%s\n' genesis-probe-init | cpio -o -H newc) | gzip -n > "$TMP/probe-init.gz"
 cat "$TMP/corepure64.gz" "$TMP/probe-init.gz" > "$TMP/tree/boot/genesis-initrd.gz"
@@ -84,7 +91,7 @@ xorriso -osirrox on -indev "$TMP/genesis-linux.iso" \
 cmp "$TMP/tree/boot/vmlinuz64" "$TMP/extracted/vmlinuz64"
 cmp "$TMP/tree/boot/genesis-initrd.gz" "$TMP/extracted/genesis-initrd.gz"
 cmp "$TMP/tree/isolinux/isolinux.cfg" "$TMP/extracted/isolinux.cfg"
-python3 - "$TMP/genesis-linux.iso" "$TMP/extracted" "$TMP/corepure64.gz" "$TMP/probe-init.gz" "$EXPECTED_SHA" "$SOURCE_BYTES" <<'PY'
+python3 - "$TMP/genesis-linux.iso" "$TMP/extracted" "$TMP/corepure64.gz" "$TMP/probe-init.gz" "$EXPECTED_SHA" "$SOURCE_BYTES" "$WRITABLE" <<'PY'
 from pathlib import Path
 import hashlib, json, struct, sys
 image, extracted, original, probe = map(Path, sys.argv[1:5])
@@ -111,7 +118,7 @@ report = {
     'iso_sha256':sha(data), 'iso_bytes':len(data), 'kernel_sha256':sha(kernel),
     'original_initramfs_sha256':sha(original_bytes), 'initramfs_sha256':sha(initrd),
     'boot_catalog_verified':True, 'original_initramfs_preserved':True, 'geometry_verified':True,
-    'native_control_passed':False, 'qemu_wasm_booted':False, 'genesis_storage_booted':False,
+    'writable_probe':sys.argv[7]=='1', 'native_control_passed':False, 'qemu_wasm_booted':False, 'genesis_storage_booted':False,
 }
 print(json.dumps(report,indent=2))
 image.with_suffix('.json').write_text(json.dumps(report,indent=2)+'\n')

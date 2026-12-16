@@ -94,9 +94,42 @@ Multiple writers with the same parent can make divergent receipts; neither
 receipt is elected automatically. Process restart on one physical machine is
 not a physical-device or power-loss test.
 
-The candidate driver is not yet linked into QEMU, and QEMU does not yet issue reads or writes through this new protocol. The existing
+Run 49908186541 passed all 13 durable storage checks, 16 native mock-driver
+checks, and the 10 writable WebAssembly mailbox checks in both Node and real
+Chromium. The next full QEMU build registers the separate writable driver,
+verifies its unique EM_JS import is linked, and adds a real Linux guest acceptance.
+The build and full guest-level integration remain unverified until that CI run
+passes. The existing
 read-only CD path remains unchanged. The next integration should attach a
 separate writable disk to the already validated Linux VM, write and fsync
 guest-generated data, remove two replicas, verify reads, repair, and verify
 fresh writes from that same VM. CPU/RAM distribution and viewer independence
 are separate future milestones.
+
+## Combined Linux guest test
+
+The new optional instrumented Tiny Core CD appends a statically linked x86_64
+PID-1 executable while preserving the pinned upstream kernel and original
+initramfs. It checks an exact 1 MiB test disk, uses aligned O_DIRECT read/write,
+and calls fsync. The native local-CD/raw-disk control must pass before that
+same generated ISO is eligible for the combined browser test.
+
+The browser QEMU test mounts the CD via the previously verified Genesis ISO
+protocol and a separate writable raw Genesis disk through the new protocol.
+The guest writes the first deterministic 4096-byte block and reads it directly.
+The harness verifies that payload on all three durable providers, then kills
+two actual durable-provider processes. It requires another complete 4096-byte
+guest driver read and successive guest-emitted read sequence numbers while
+degraded, verifies the unchanged receipt, repairs onto two originally empty
+providers, and verifies all three copies. Only then does the host publish a
+single reserved test-only gate block and the guest itself writes and flushes
+a different previously zero block. The test requires exact guest data in all
+three repaired copies and later uninterrupted heartbeats. No local writable
+image or directly loaded kernel is allowed in the combined browser test.
+A separate phase regression runs the actual acceptance state machine with
+real providers, shared-memory mailbox, and synthetic guest markers; serial
+markers alone cannot satisfy the post-loss read evidence. This is not
+actual QEMU guest proof.
+
+All providers run on one physical CI runner. The gate is a test-only mechanism,
+not a production metadata or coordinator protocol.

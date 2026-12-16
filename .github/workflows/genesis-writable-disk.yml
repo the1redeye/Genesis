@@ -26,6 +26,8 @@ jobs:
         run: bash genesis-storage/qemu/test-driver.sh
       - name: Verify exact driver mailbox import with real shared-memory WASM in Node
         run: node genesis-storage/qemu/test-disk-mailbox.mjs
+      - name: Verify combined acceptance phase transitions using real providers and synthetic guest markers
+        run: node genesis-storage/qemu/test-writable-acceptance.mjs
       - name: Install pinned browser test dependencies
         working-directory: genesis-storage
         run: |
