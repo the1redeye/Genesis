@@ -19,13 +19,17 @@ jobs:
       - name: Install upstream boot probe dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso
+          sudo apt-get install -y xorriso cpio
           npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
           npx playwright install --with-deps chromium
       - name: Assemble and verify El Torito x86 guest image
         run: bash ci/upstream-smoke/prepare.sh
       - name: Execute x86 boot probe in real QEMU WebAssembly
         run: node ci/upstream-smoke/smoke.cjs
+      - name: Prepare pinned Tiny Core Linux kernel and initramfs
+        run: bash ci/upstream-smoke/prepare-linux.sh
+      - name: Execute Linux kernel and x86_64 PID 1 in real QEMU WebAssembly
+        run: node ci/upstream-smoke/smoke.cjs --linux
       - name: No stored artifacts
         if: always()
         run: echo "Preflight logs only. No artifacts or caches are uploaded."
