@@ -40,7 +40,25 @@ const HEAPU8=new Uint8Array(memory.buffer);
 const read=new Function('HEAPU8','token_ptr','offset','count','dest','timeout_ms',${JSON.stringify(body)});
 const moduleInstance=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(${JSON.stringify(Array.from(wasm))})),{env:{memory,read:(...args)=>read(HEAPU8,...args)}});
 let sequence=0;
-onmessage=({data:{token,offset,count,dest,timeout}})=>{
+onmessage=async ({data:message})=>{
+  if(message.transportMode){
+    const flag=new Int32Array(new SharedArrayBuffer(4));
+    let channel,waitResult,error;
+    try{
+      if(message.transportMode==='direct'){
+        postMessage({transportRequest:true,buffer:flag.buffer});
+      }else{
+        channel=new BroadcastChannel(message.channel);
+        if(message.transportMode==='broadcast-warm')await new Promise(r=>setTimeout(r,200));
+        channel.postMessage({transportRequest:true,buffer:flag.buffer});
+      }
+      waitResult=Atomics.wait(flag,0,0,1500);
+    }catch(e){error=String(e);}
+    finally{channel?.close();}
+    postMessage({transportResult:true,mode:message.transportMode,waitResult,status:Atomics.load(flag,0),error});
+    return;
+  }
+  const {token,offset,count,dest,timeout}=message;
   try{
     HEAPU8.fill(0xa5);
     const tokenBytes=new TextEncoder().encode(token);HEAPU8.set(tokenBytes);HEAPU8[tokenBytes.length]=0;
@@ -113,7 +131,33 @@ async function main(){
           worker.postMessage({token,offset,count,dest,timeout});
         });
       }
+      async function transport(mode){
+        const channelName='genesis-browser-diagnostic:'+crypto.randomUUID();
+        const channel=new BroadcastChannel(channelName);
+        let received=0,decodeErrors=0,timer;
+        function respond(data){
+          if(!data?.transportRequest)return;
+          received++;
+          if(!(data.buffer instanceof SharedArrayBuffer))return;
+          const flag=new Int32Array(data.buffer);Atomics.store(flag,0,1);Atomics.notify(flag,0);
+        }
+        channel.onmessage=({data})=>respond(data);
+        channel.onmessageerror=()=>decodeErrors++;
+        try{return await new Promise((resolve,reject)=>{
+          function cleanup(){clearTimeout(timer);worker.removeEventListener('message',listener);worker.removeEventListener('error',error);}
+          function listener({data}){
+            if(data?.transportRequest){respond(data);return;}
+            if(!data?.transportResult)return;
+            cleanup();resolve({...data,received,decodeErrors});
+          }
+          function error(e){cleanup();reject(Error(e.message||'Diagnostic Worker error'));}
+          timer=setTimeout(()=>{cleanup();reject(Error('Transport diagnostic timed out'));},6000);
+          worker.addEventListener('message',listener);worker.addEventListener('error',error);
+          worker.postMessage({transportMode:mode,channel:channelName});
+        });}finally{channel.close();}
+      }
       window.probe={
+        transport,
         async inventory(){return (await isoInventory(nodes,hash)).filter(n=>n.bytes).map(n=>n.node.id);},
         async repair(){return (await repairBoot(nodes,hash)).ready;},
         async read(offset,count,options={}){
@@ -129,7 +173,14 @@ async function main(){
     },{token:cfg.token,providers:cfg.providers});
     check(prepared.isolated,'Actual Chromium cross-origin isolation enabled');
     check(prepared.replicas===3,'Three verified replicas seeded across real provider processes');
+    const transports=await page.evaluate(async ()=>{
+      const out=[];
+      for(const m of ['direct','broadcast','broadcast-warm'])out.push(await window.probe.transport(m));
+      return out;
+    });
+    console.log('GENESIS_BROWSER_TRANSPORT_DIAGNOSTICS',JSON.stringify(transports));
     const first=await page.evaluate(()=>window.probe.read(123,30000));
+    console.log('GENESIS_BROWSER_FIRST_READ',JSON.stringify(first));
     check(first.ret===0&&first.exact&&first.sharedMemory&&first.isolated&&first.sequence===1&&first.mailboxCalls===1,'Actual browser Worker WebAssembly import returns exact cross-chunk bytes');
     check(first.providers.includes('provider-0'),'Initial media read travels over real HTTP to provider-0');
     const killed=await harness.failTwo();
