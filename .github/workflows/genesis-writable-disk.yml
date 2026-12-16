@@ -22,6 +22,17 @@ jobs:
           node-version: '22'
       - name: Verify real persisted writes, two process losses, repair and restart
         run: node genesis-storage/test-durable-disk.mjs
+      - name: Verify candidate C read/write/flush callback semantics with mock QEMU APIs
+        run: bash genesis-storage/qemu/test-driver.sh
+      - name: Verify exact driver mailbox import with real shared-memory WASM in Node
+        run: node genesis-storage/qemu/test-disk-mailbox.mjs
+      - name: Install pinned browser test dependencies
+        working-directory: genesis-storage
+        run: |
+          npm install --no-save --package-lock=false playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Verify writable disk mailbox in real Chromium, including repair and late write fencing
+        run: node genesis-storage/qemu/test-disk-mailbox.mjs --browser
       - name: No persisted artifacts
         if: always()
         run: echo "Durable storage test uses temporary directories; logs only."

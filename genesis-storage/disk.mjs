@@ -58,6 +58,10 @@ async function manifestFor(receipt,peers){
   must(await sha256(canon(m))===receipt.manifest,'Non-canonical manifest');
   return m;
 }
+export async function describeDisk(receipt,peers){
+  const m=await manifestFor(receipt,peers);
+  return {id:m.id,size:m.size,blockSize:m.blockSize,generation:m.generation};
+}
 async function putAll(peers,hash,bytes){
   // Require each of all three providers to return the exact object on readback.
   const results=await Promise.allSettled(peers.map(async p=>{

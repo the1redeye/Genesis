@@ -1,6 +1,12 @@
 # Genesis writable disk fabric precursor
 
-The existing QEMU integration serves a verified, **read-only ISO**. This isolated
+The existing QEMU integration serves a verified, **read-only ISO**. Full
+browser QEMU CI run 49904999738 passed: Linux x86_64 kernel 6.12.11-tinycore64,
+PID 1, 11,814 successful media requests, zero failures, 11,813 requests after
+loss of two actual storage processes, replicas restored from one to three,
+guest heartbeat 3 before repair, 21 at repair completion and 23 afterward.
+This establishes a live Linux CD boot and storage repair on a single physical
+runner, not distributed CPU/RAM. This isolated
 precursor adds the next capability: a sparse writable virtual disk whose
 acknowledged versions can be recovered from any surviving verified replica.
 
@@ -36,6 +42,11 @@ Run with Node 22+:
 
 ```sh
 node genesis-storage/test-durable-disk.mjs
+bash genesis-storage/qemu/test-driver.sh
+node genesis-storage/qemu/test-disk-mailbox.mjs
+# Actual Chromium proof (optional locally; mandatory in CI):
+(cd genesis-storage && npm install --no-save --package-lock=false playwright@1.52.0 && npx playwright install --with-deps chromium)
+node genesis-storage/qemu/test-disk-mailbox.mjs --browser
 ```
 
 The test creates five real provider processes, verifies unaligned writes on three
@@ -49,6 +60,28 @@ corruption and a fabricated provider response.
 The independent GitHub Actions workflow does not cancel or rebuild the QEMU
 ISO acceptance. It uploads no binaries or guest images.
 
+## Writable worker bridge
+
+The candidate `genesis-disk.c` driver implements read, write and flush using
+the same direct browser Worker/shared-memory messaging technique as the
+verified ISO path. The two protocols have separate session tokens and worker
+commands. The owner serializes operations and repair against the explicit
+current disk receipt. The write-through bridge publishes a new receipt only
+after all replicas verify and the waiting module atomically accepts completion;
+a late result after timeout cannot publish a rejected write. This does not
+provide distributed multi-writer fencing: it is a local single-session
+acknowledgement fence. A request larger than 64 KiB is chunked by the candidate
+C driver; a later chunk failure may leave earlier acknowledged chunks committed.
+
+The native mock C tests exercise callback geometry, vector copies, read-only
+protection, timeouts and flush. The worker test executes an actual shared-memory
+WASM module calling the source-extracted C EM_JS body, with real independent
+HTTP providers and durable object writes. It tests reads, writes, flush,
+timeout, process loss and repair in one persistent WASM worker. Node uses the
+BroadcastChannel fallback; mandatory Chromium CI exercises direct Worker
+messaging. A passing ABI probe is not a compiled QEMU or Linux guest disk
+execution result.
+
 ## Limits and next integration
 
 This is an explicit single-writer, immutable-receipt test protocol, not a
@@ -61,7 +94,7 @@ Multiple writers with the same parent can make divergent receipts; neither
 receipt is elected automatically. Process restart on one physical machine is
 not a physical-device or power-loss test.
 
-QEMU does not yet issue reads or writes through this new protocol. The existing
+The candidate driver is not yet linked into QEMU, and QEMU does not yet issue reads or writes through this new protocol. The existing
 read-only CD path remains unchanged. The next integration should attach a
 separate writable disk to the already validated Linux VM, write and fsync
 guest-generated data, remove two replicas, verify reads, repair, and verify

@@ -6,7 +6,7 @@ import {mkdir,open,link,unlink} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {sha256,MAX_OBJECT_SIZE} from './disk.mjs';
 const dir=path.resolve(process.env.GENESIS_DISK_DIR||'');
-const token=process.env.GENESIS_DISK_TOKEN;
+const token=process.env.GENESIS_DISK_TOKEN,allowedOrigin=process.env.GENESIS_DISK_ALLOWED_ORIGIN;
 if(!process.env.GENESIS_DISK_DIR||!token||token.length<32)throw Error('Provider configuration required');
 await mkdir(dir,{recursive:true,mode:0o700});
 const authorised=value=>{
@@ -35,6 +35,18 @@ async function persist(file,hash,data){
 }
 const server=http.createServer(async(req,res)=>{
   const finish=code=>{res.writeHead(code,{'Content-Length':'0'});res.end();};
+  const origin=req.headers.origin;
+  if(origin){
+    if(!allowedOrigin||origin!==allowedOrigin)return finish(403);
+    res.setHeader('Access-Control-Allow-Origin',allowedOrigin);
+    res.setHeader('Cross-Origin-Resource-Policy','cross-origin');
+    res.setHeader('Vary','Origin');
+    if(req.method==='OPTIONS'){
+      res.setHeader('Access-Control-Allow-Methods','GET, PUT, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers','authorization, content-type');
+      return finish(204);
+    }
+  }
   if(!authorised(req.headers.authorization))return finish(401);
   const match=/^\/objects\/([a-f0-9]{64})$/.exec(req.url);
   if(!match)return finish(404);

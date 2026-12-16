@@ -1,0 +1,99 @@
+// Writable QEMU disk mailbox. ISO transport stays unchanged. The owner page
+// serializes guest operations and repair against an explicit immutable receipt.
+import {describeDisk,readDisk,writeDisk,repairDisk,inspectReplica} from '../disk.mjs';
+const sessions=new Map(),attached=new WeakSet();
+export const DISK_COMMAND='genesis-disk-io-v146',MAX_IO=64*1024;
+export function attachGenesisDiskToWorker(worker){
+  if(attached.has(worker))return worker;
+  worker.addEventListener('message',event=>{
+    const m=event.data;
+    if(m?.cmd!==DISK_COMMAND)return;
+    event.stopImmediatePropagation();
+    if(typeof m.token==='string'&&/^[0-9a-f]{32}$/.test(m.token))void sessions.get(m.token)?.(m);
+  },{capture:true});
+  attached.add(worker);return worker;
+}
+export function installGenesisDiskWorkerBridge(){
+  const Original=globalThis.Worker;
+  if(typeof Original!=='function')throw Error('Worker unavailable');
+  class DiskWorker extends Original{constructor(...args){super(...args);attachGenesisDiskToWorker(this);}}
+  globalThis.Worker=DiskWorker;
+  return ()=>{if(globalThis.Worker===DiskWorker)globalThis.Worker=Original;};
+}
+export async function createGenesisDiskMailbox({receipt,providers}){
+  const browser=typeof window!=='undefined';
+  if(browser&&!crossOriginIsolated)throw Error('Disk requires cross-origin isolation');
+  if(!Array.isArray(providers)||providers.length!==3||new Set(providers.map(p=>p.id)).size!==3)throw Error('Three distinct providers required');
+  let peers=[...providers],current=Object.freeze({...receipt});
+  const {size}=await describeDisk(current,peers);
+  const token=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  const channel=browser?null:new BroadcastChannel('genesis-disk-v146:'+token);
+  let closed=false,tail=Promise.resolve();
+  const pending=new Map();
+  const finish=(flag,status)=>{
+    const won=Atomics.compareExchange(flag,0,0,status)===0;
+    if(won)Atomics.notify(flag,0);
+    return won;
+  };
+  function queue(action){
+    const next=tail.then(()=>{if(closed)throw Error('Disk session closed');return action();});
+    tail=next.catch(()=>{});
+    return next;
+  }
+  async function serve(m){
+    if(!m||!(m.buffer instanceof SharedArrayBuffer)||m.buffer.byteLength<4)return;
+    const flag=new Int32Array(m.buffer,0,1);
+    if(Atomics.load(flag,0)!==0)return;
+    // Reject duplicate delivery without poisoning the original operation.
+    if(pending.has(m.buffer))return;
+    const flush=m.op==='flush',rw=m.op==='read'||m.op==='write';
+    if(closed||(!flush&&!rw)||!Number.isSafeInteger(m.offset)||!Number.isSafeInteger(m.length)||
+      (flush?(m.offset!==0||m.length!==0):(m.offset<0||m.length<1||m.length>MAX_IO||m.offset>size||m.length>size-m.offset))||
+      m.buffer.byteLength!==4+m.length||pending.size>=16){finish(flag,-1);return;}
+    // Snapshot write payload before waiting in the queue; guest bytes cannot
+    // change underneath the hash verification or future operations.
+    const payload=m.op==='write'?new Uint8Array(m.buffer,4).slice():null;
+    pending.set(m.buffer,flag);
+    try{
+      await queue(async()=>{
+        if(Atomics.load(flag,0)!==0)return;
+        if(m.op==='read'){
+          const bytes=await readDisk(current,m.offset,m.length,peers);
+          if(closed||bytes.length!==m.length)throw Error('Incomplete disk read');
+          if(Atomics.load(flag,0)===0){new Uint8Array(m.buffer,4).set(bytes);finish(flag,1);}
+        }else if(m.op==='write'){
+          const candidate=await writeDisk(current,m.offset,payload,peers);
+          // A timed-out worker must never have its rejected write silently
+          // change the live disk receipt. Immutable staged objects may remain.
+          // Elect completion atomically, then publish synchronously before
+          // the event loop can handle any subsequent worker request.
+          if(!closed&&Atomics.compareExchange(flag,0,0,1)===0){
+            current=candidate;Atomics.notify(flag,0);
+          }
+        }else{
+          // Write-through: all previous successful writes are durable. Flush
+          // verifies the exact current generation on every configured replica.
+          await Promise.all(peers.map(p=>inspectReplica(current,p)));
+          if(!closed)finish(flag,1);
+        }
+      });
+    }catch{finish(flag,-1);}
+    finally{pending.delete(m.buffer);}
+  }
+  if(browser)sessions.set(token,serve);
+  else channel.onmessage=({data})=>void serve(data);
+  return Object.freeze({
+    token,size,uri:'genesis-disk://'+token+'/'+size,
+    receipt:()=>current,
+    repair(target){return queue(async()=>{
+      const replacement=[...target];
+      const recovered=await repairDisk(current,peers,replacement);
+      if(closed)throw Error('Disk session closed');
+      if(recovered.manifest!==current.manifest)throw Error('Repair changed current disk receipt');
+      peers=replacement;return recovered;
+    });},
+    idle:()=>tail,
+    close(){if(closed)return;closed=true;if(browser)sessions.delete(token);channel?.close();
+      for(const flag of pending.values())finish(flag,-1);}
+  });
+}
