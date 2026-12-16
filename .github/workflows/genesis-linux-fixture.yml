@@ -1,0 +1,30 @@
+name: Genesis Linux ISO fixture control
+on:
+  push:
+    branches: [genesis-v146-build]
+    paths:
+      - '.github/workflows/genesis-linux-fixture.yml'
+      - 'tests/linux-iso/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis-linux-iso-fixture
+  cancel-in-progress: true
+jobs:
+  linux-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bootable ISO and native fixture verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso cpio isolinux syslinux-common qemu-system-x86
+      - name: Build pinned Linux CD image with PID-1 proof
+        run: bash tests/linux-iso/prepare.sh "$RUNNER_TEMP/genesis-linux-fixture"
+      - name: Verify Linux ISO boots natively and advances guest heartbeat
+        run: python3 tests/linux-iso/native-control.py "$RUNNER_TEMP/genesis-linux-fixture/genesis-linux.iso"
+      - name: No persisted binary artifacts
+        if: always()
+        run: echo "Fixture control uses the runner only; no guest image or executable artifacts uploaded."
