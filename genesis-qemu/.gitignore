@@ -1,0 +1,5 @@
+.build/
+build-output/
+node_modules/
+overlay/validation*.json
+native-driver.log

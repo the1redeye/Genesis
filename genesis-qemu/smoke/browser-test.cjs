@@ -1,0 +1,73 @@
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const {createSocketHarness}=require('./socket-harness.cjs');
+const socketMode=process.argv.includes('--socket-peers');
+let harness;
+const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
+const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke')};
+const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
+const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.css':'text/css; charset=utf-8'};
+const server=http.createServer(async(req,res)=>{
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  try{
+    const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+    if(pathname==='/test-peer-config'&&socketMode&&harness&&req.method==='GET'){
+      res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');return res.end(JSON.stringify(harness.config()));
+    }
+    if(pathname==='/test-peer-failure'&&socketMode&&harness&&req.method==='POST'){
+      // This HTTP service binds to loopback and is only for this acceptance test.
+      if(!harness.authorizeControl(req.headers['x-genesis-test-control'])){res.writeHead(403);return res.end('Forbidden');}
+      const result=await harness.failTwo();res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
+    }
+    if(Object.hasOwn(vendorFiles,pathname)){
+      const file=vendorFiles[pathname];
+      if(!fs.statSync(file).isFile())throw Error('missing pinned vendor file');
+      res.setHeader('Content-Type',types[path.extname(file)]||'application/octet-stream');
+      res.setHeader('Content-Length',fs.statSync(file).size);
+      fs.createReadStream(file).pipe(res);return;
+    }
+    const prefix=Object.keys(mappings).find(p=>pathname.startsWith(p));
+    if(!prefix)throw Error('not found');
+    const base=mappings[prefix], file=path.resolve(base,pathname.slice(prefix.length));
+    if(!file.startsWith(base+path.sep)||!fs.statSync(file).isFile())throw Error('not found');
+    res.setHeader('Content-Type',types[path.extname(file)]||'application/octet-stream');
+    res.setHeader('Content-Length',fs.statSync(file).size);
+    fs.createReadStream(file).pipe(res);
+  }catch{res.writeHead(404);res.end('not found');}
+});
+(async()=>{
+ let browser,page;
+ const logs=[];
+ const reportName=socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json';
+ const logName=socketMode?'browser-socket.log':'browser.log';
+ try{
+   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+   if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
+   browser=await chromium.launch({headless:true});
+   page=await browser.newPage();
+   page.on('console',m=>logs.push(m.type()+': '+m.text()));
+   page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
+   page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
+   await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html'+(socketMode?'?providers=socket':''),{waitUntil:'domcontentloaded'});
+   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:210000});
+   const report=await page.evaluate(()=>window.genesisBootReport);
+   fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
+   assert.equal(report.stage,'passed',JSON.stringify(report));
+   assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.ok(report.guestProof.includes('GENESIS_V146_BOOTED\n'));assert.ok(report.readsAfterLoss>=1);
+   assert.equal(report.replicasBefore,3);assert.equal(report.replicasAfterLoss,1);assert.equal(report.replicasAfterRepair,3);
+   if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
+   console.log(JSON.stringify(report,null,2));
+ }catch(error){
+   let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}
+   fs.writeFileSync(path.join(output,reportName),JSON.stringify({passed:false,error:String(error),state},null,2));
+   console.error(error);console.error('GENESIS_BROWSER_STATE',JSON.stringify(state));process.exitCode=1;
+ }finally{
+   fs.writeFileSync(path.join(output,logName),logs.join('\n'));
+   // CI retains logs only, so expose the final state and diagnostics even on failures.
+   for(const line of logs.slice(-100))console.log(line.replace(/genesis-iso:\/\/[0-9a-f]{32}\//g,'genesis-iso://[session]/'));
+   await browser?.close();await harness?.close();server.close();
+ }
+})()
