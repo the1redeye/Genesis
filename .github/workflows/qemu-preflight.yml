@@ -2,7 +2,7 @@ name: Upstream QEMU WebAssembly compile and boot
 on:
   push:
     branches: [genesis-v146-build]
-    paths: ['.github/workflows/qemu-preflight.yml', 'ci/qemu-preflight.sh', 'ci/upstream-smoke/**']
+    paths: ['.github/workflows/qemu-preflight.yml', 'ci/qemu-preflight.sh', 'ci/**']
 permissions:
   contents: read
 concurrency:
