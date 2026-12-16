@@ -1,4 +1,4 @@
-name: Upstream QEMU WebAssembly preflight
+name: Upstream QEMU WebAssembly compile and boot
 on:
   push:
     branches: [genesis-v146-build]
@@ -16,6 +16,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build pinned upstream QEMU x86_64 with Emscripten
         run: bash ci/qemu-preflight.sh
+      - name: Install upstream boot probe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xorriso
+          npm install --no-save --package-lock=false playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Assemble and verify El Torito x86 guest image
+        run: bash ci/upstream-smoke/prepare.sh
+      - name: Execute x86 boot probe in real QEMU WebAssembly
+        run: node ci/upstream-smoke/smoke.cjs
       - name: No stored artifacts
         if: always()
         run: echo "Preflight logs only. No artifacts or caches are uploaded."
