@@ -24,5 +24,7 @@ for i in {1..7}; do
   sudo ip -n "$ns" link set lo up
   sudo ip -n "$ns" addr add "10.203.91.$((i+1))/24" dev eth0
   sudo ip -n "$ns" link set eth0 up
+  # Provide an on-link candidate for Chromium without a gateway.
+  sudo ip -n "$ns" route add default dev eth0
 done
 node network.cjs

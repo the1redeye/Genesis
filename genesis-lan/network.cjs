@@ -15,6 +15,8 @@ async function provider(){
   const {browser,page}=await launch();
   try{
     await page.goto(url,{waitUntil:'commit'});
+    await page.waitForFunction(()=>document.body?.dataset.stage==='failed'||document.querySelector('#role')?.textContent.startsWith('Memory provider '),null,{timeout:30000}).catch(()=>{});
+    console.error('Provider',process.argv[3],await page.innerText('#status'));
     for await(const command of input){
       if(command==='stop')break;
       assert.equal(command,'stats');
@@ -28,7 +30,7 @@ async function provider(){
 }
 function start(i,link){
   const child=spawn('sudo',['-n','ip','netns','exec','genpeer'+i,'runuser','-u',os.userInfo().username,
-    '--','env','HOME='+os.homedir(),'NODE_PATH='+process.env.NODE_PATH,process.execPath,__filename,'provider'],
+    '--','env','HOME='+os.homedir(),'NODE_PATH='+process.env.NODE_PATH,process.execPath,__filename,'provider',String(i)],
     {stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:child.stdout});
   child.stdin.on('error',()=>{});
@@ -56,12 +58,17 @@ async function run(){
     const key=fs.readFileSync(path.join(dir,'key.pem')),cert=fs.readFileSync(path.join(dir,'cert.pem'));
     const labRun=lab({key,cert,origin:'https://10.203.91.1:18443',count:7});
     server=labRun.server;
+    const seen=new Set();
+    server.on('request',(req,res)=>{
+      const k=[req.socket.remoteAddress,req.url.split('?')[0],res.statusCode].join(' ');
+      if(!seen.has(k)){seen.add(k);console.log('Lab request',k);}
+    });
     await new Promise((ok,fail)=>{server.on('error',fail);server.listen(18443,'10.203.91.1',ok);});
     ({browser,page}=await launch());
     for(let i=1;i<=7;i++)clients.push(start(i,labRun.links[i]));
     await page.goto(labRun.links[0],{waitUntil:'commit'});
     async function stage(expected){
-      await page.waitForFunction(s=>[s,'failed'].includes(document.body?.dataset.stage),expected,{timeout:150000});
+      await page.waitForFunction(s=>[s,'failed'].includes(document.body?.dataset.stage),expected,{timeout:expected==='writing'?50000:150000});
       assert.equal(await page.getAttribute('body','data-stage'),expected,await page.innerText('#status'));
       console.log('Owner reached',expected);
     }

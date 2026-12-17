@@ -48,7 +48,7 @@ to disconnect. Providers 5, 6 and 7 must remain available to the end.
 
 The Linux CI test runs this mode on one disposable runner. It puts seven
 unprivileged browser processes in separate network namespaces with only
-a private bridge and no default route. After pairing it stops the HTTPS
+a private bridge and no gateway. After pairing it stops the HTTPS
 server, disables two bridge ports per round, and checks all seven browsers
 are still running by reading their counters through Playwright. It also
 compares the kernel interface byte counts to the minimum shard traffic.
