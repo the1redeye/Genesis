@@ -61,6 +61,13 @@ async function dispatch(op,p){
 }
 let queue=Promise.resolve();
 const server=http.createServer(async(req,res)=>{
+  if(req.headers.origin){
+    if(req.headers.origin!==process.env.GENESIS_VOTER_ORIGIN){res.writeHead(403);return res.end();}
+    res.setHeader('Access-Control-Allow-Origin',req.headers.origin);
+    res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');
+    if(req.method==='OPTIONS'){res.writeHead(204);return res.end();}
+  }
   const end=(status,body)=>{const data=JSON.stringify(body);res.writeHead(status,{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data),'Cache-Control':'no-store'});res.end(data);};
   const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Bearer '+token);
   if(a.length!==b.length||!timingSafeEqual(a,b))return end(401,{error:'Unauthorized'});

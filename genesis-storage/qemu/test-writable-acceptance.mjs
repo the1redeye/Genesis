@@ -1,15 +1,17 @@
+import {createVoters} from '../../genesis-control/voter-harness.mjs';
 // Focused state machine regression: real provider processes and actual
 // mailbox, synthetic guest serial markers. No QEMU or Linux execution implied.
 import assert from 'node:assert/strict';
 import {createDurableHarness} from './provider-harness.mjs';
 import {prepareWritableProbe} from './writable-acceptance.mjs';
 const harness=await createDurableHarness('http://127.0.0.1:9876');
-let probe,channel;
+let probe,channel,voters;
 const pattern=(m,a)=>Uint8Array.from({length:4096},(_,i)=>(i*m+a)&255);
 try{
+  voters=await createVoters('http://127.0.0.1:9876');
   probe=await prepareWritableProbe({fetchImpl:async(url,opts)=>{
-    if(url==='/test-durable-config')return {ok:true,json:async()=>harness.config()};
-    if(url==='/test-durable-failure'&&harness.authorize(opts.headers['X-Genesis-Test-Control']))return {ok:true,json:()=>harness.failTwo()};
+    if(url==='/test-durable-config')return {ok:true,json:async()=>({...harness.config(),...voters.config()})};
+    if(url==='/test-durable-failure'&&harness.authorize(opts.headers['X-Genesis-Test-Control']))return {ok:true,json:async()=>({...await harness.failTwo(),lostVoters:await voters.failTwo()})};
     throw Error('Unexpected fetch');
   }});
   const token=probe.uri.split('/')[2];channel=new BroadcastChannel('genesis-disk-v146:'+token);
@@ -45,4 +47,4 @@ try{
   assert.equal(probe.report.firstReadBytesAfterLoss,4096);
   assert.equal(probe.report.secondWriteBytes,4096);
   console.log('WRITABLE_ACCEPTANCE_STATE_MACHINE_PASSED',JSON.stringify(probe.report,null,2));
-}finally{channel?.close();probe?.close();await harness.close();}
+}finally{channel?.close();probe?.close();await voters?.close();await harness.close();}

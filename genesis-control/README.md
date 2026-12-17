@@ -57,7 +57,7 @@ generation through the three remaining voters.
 * All test processes are on one physical host. The test does not prove
   distributed CPU/RAM, browser/device loss while a VM is running, or
   independent physical failure domains.
-* The QEMU disk mailbox does not yet use this metadata protocol. Next
+* The original one-vote protocol remains isolated. See the successor below. Next
   integrate a safe head publication/recovery contract and then add genuine
   fault-tolerant membership and fencing. No workflow artifacts or key files
   are persisted; only test logs are retained.
@@ -98,8 +98,24 @@ exhaust bounded retries. Acceptor directories must not be shared by
 multiple live processes or rolled back. Authentication is a lab bearer
 token over loopback HTTP; membership changes, authenticated peer
 enrollment, transport security, fencing of VM execution, independent
-verification of data placement by voters, and QEMU integration remain
+verification of data placement by voters, and automatic writer failover remain
 unimplemented. An uncertain operation must be recovered, not assumed
 to have failed. The `head` helper reads published certificates, and the
 fresh recovery client additionally resolves the next accepted slot.
 Neither protocol makes a VM's CPU or RAM distributed.
+
+## QEMU writable integration
+
+The writable Linux acceptance path uses five independent ballot voters.
+It waits for majority publication of each disk version before acknowledging
+the guest write, and checks the published disk version on flush. The test
+terminates two voters and two data providers together. It verifies the
+first version through the remaining majority, checks direct reads during
+the outage, restores three data copies, and requires the surviving voters
+to publish both the test gate and subsequent guest write.
+
+The lab assumes one active VM writer. A write timeout during voting may
+leave a chosen value. The mailbox then rejects further I/O until recovery.
+Run node genesis-control/test-mailbox-recovery.mjs to force this race and
+verify that reopening on the published version preserves the bytes.
+Automatic VM restart and writer leases are outside this test.

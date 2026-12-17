@@ -1,3 +1,4 @@
+import {openAuthority} from '../../genesis-control/disk-authority.mjs';
 // Combined real QEMU Linux acceptance: the guest performs direct block I/O.
 // The host writes only a reserved test gate after verified repair.
 import {createDisk,readDisk,inspectReplica,httpProvider} from '../disk.mjs';
@@ -18,12 +19,14 @@ export async function prepareWritableProbe({fetchImpl=globalThis.fetch}={}){
   require(config.providers?.length===5&&unique(config.providers.map(p=>p.pid)),'Five distinct durable provider PIDs required');
   const peers=config.providers.map(httpProvider),active=peers.slice(0,3),restored=[peers[2],peers[3],peers[4]];
   const initial=await createDisk('linux-writable-probe',SIZE,active);
-  const report={stage:'boot',initialGeneration:initial.generation,guestWrites:0,guestReads:0,guestFlushes:0,
+  require(config.voters?.length===5&&unique([...config.providers,...config.voters].map(p=>p.pid)),'Distinct voter and storage processes required');
+  const authority=await openAuthority(initial,config);
+  const report={publications:authority.publications,stage:'boot',initialGeneration:initial.generation,guestWrites:0,guestReads:0,guestFlushes:0,
     firstWriteBytes:0,firstReadBytesAfterLoss:0,secondWriteBytes:0,replicasBefore:3,replicasAfterLoss:null,replicasAfterRepair:null,
     terminatedProviderPids:[],directReadSeqAtLoss:null,directReadSeqAfterLoss:null,guestHeartbeatAtRepair:null,finalGuestHeartbeat:null};
   const writeFirst=new Set(),readAfterLoss=new Set(),writeSecond=new Set();
   let firstFlushes=0,afterRepairFlushes=0,lossReceipt,gateReceipt;
-  const mailbox=await createGenesisDiskMailbox({receipt:initial,providers:active,controlGateOffset:GATE,onOperation(e){
+  const mailbox=await createGenesisDiskMailbox({authority,receipt:initial,providers:active,controlGateOffset:GATE,onOperation(e){
     if(e.op==='write'){
       report.guestWrites++;
       if(report.stage==='boot'){coverage(writeFirst,e.offset,e.length,FIRST);report.firstWriteBytes=writeFirst.size;}
@@ -68,6 +71,10 @@ export async function prepareWritableProbe({fetchImpl=globalThis.fetch}={}){
         require(killed.ok,'Could not terminate durable providers');
         const proof=await killed.json();
         require(proof.terminated?.length===2&&proof.terminated.every((pid,i)=>pid===config.providers[i].pid),'Wrong durable termination proof');
+        require(proof.lostVoters?.length===2&&proof.lostVoters.every((pid,i)=>pid===config.voters[i].pid),'Missing voter loss proof');
+        report.lostVoters=proof.lostVoters;
+        report.recoveredGeneration=(await mailbox.verifyHead()).generation;
+        require(report.recoveredGeneration===lossReceipt.generation,'Lost acknowledged version');
         const failed=await Promise.allSettled(active.slice(0,2).map(p=>p.get(lossReceipt.manifest)));
         require(failed.every(r=>r.status==='rejected'),'Dead durable provider still answered');
         await verify(lossReceipt,[peers[2]]);
@@ -91,9 +98,12 @@ export async function prepareWritableProbe({fetchImpl=globalThis.fetch}={}){
       }
       if(report.stage==='after-repair'&&markers.secondWritten&&heartbeat>=report.guestHeartbeatAtRepair+2){
         require(writeSecond.size===BLOCK&&afterRepairFlushes>0,'Second actual guest write or flush missing');
-        const final=mailbox.receipt();
+        const final=await mailbox.verifyHead();
         require(final.generation>gateReceipt.generation,'Guest did not publish after gate');
         await verify(final,restored,{requireSecond:true,requireGate:true});
+        const surviving=config.voters.slice(2).map(v=>v.id);
+        require(report.publications.length===final.generation+1&&report.publications.every((p,i)=>p.generation===i&&p.voters.length>=3&&unique(p.voters)),'Missing quorum publication');
+        require(report.publications.filter(p=>p.generation>lossReceipt.generation).every(p=>p.voters.length===3&&p.voters.every(id=>surviving.includes(id))),'Wrong post-loss quorum');
         report.finalReceipt=final;report.finalGuestHeartbeat=heartbeat;report.stage='passed';return true;
       }
       return report.stage==='passed';

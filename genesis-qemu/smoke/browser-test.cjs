@@ -7,9 +7,9 @@ const writableMode=process.argv.includes('--writable-disk');
 const linuxMode=process.argv.includes('--linux-iso')||writableMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
-let harness,durableHarness;
+let harness,durableHarness,voters;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -27,11 +27,11 @@ const server=http.createServer(async(req,res)=>{
       const result=await harness.failTwo();res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
     }
     if(pathname==='/test-durable-config'&&writableMode&&durableHarness&&req.method==='GET'){
-      res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');return res.end(JSON.stringify(durableHarness.config()));
+      res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');return res.end(JSON.stringify({...durableHarness.config(),...voters.config()}));
     }
     if(pathname==='/test-durable-failure'&&writableMode&&durableHarness&&req.method==='POST'){
       if(!durableHarness.authorize(req.headers['x-genesis-test-control'])){res.writeHead(403);return res.end('Forbidden');}
-      const result=await durableHarness.failTwo();res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
+      const [result,lostVoters]=await Promise.all([durableHarness.failTwo(),voters.failTwo()]);result.lostVoters=lostVoters;res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(result));
     }
     if(Object.hasOwn(vendorFiles,pathname)){
       const file=vendorFiles[pathname];
@@ -59,6 +59,8 @@ const server=http.createServer(async(req,res)=>{
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
    if(writableMode){
      const {createDurableHarness}=await import('../../genesis-storage/qemu/provider-harness.mjs');
+     const {createVoters}=await import('../../genesis-control/voter-harness.mjs');
+     voters=await createVoters('http://127.0.0.1:'+server.address().port);
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
    }
    browser=await chromium.launch({headless:true});
@@ -105,6 +107,11 @@ const server=http.createServer(async(req,res)=>{
      assert.ok(w.finalReceipt.generation>w.gateReceipt.generation);
      assert.ok(w.finalGuestHeartbeat>=w.guestHeartbeatAtRepair+2);
      assert.ok(w.guestFlushes>=2);
+     assert.equal(new Set(w.lostVoters).size,2);
+     assert.equal(w.recoveredGeneration,w.beforeLossReceipt.generation);
+     assert.equal(w.publications.at(-1).generation,w.finalReceipt.generation);
+     assert.equal(w.publications.at(-1).voters.length,3);
+     console.log('GENESIS_QEMU_LINUX_QUORUM_PASSED');
      console.log('GENESIS_QEMU_LINUX_WRITABLE_DISK_PASSED');
    }
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
@@ -117,6 +124,6 @@ const server=http.createServer(async(req,res)=>{
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
-   await browser?.close();await durableHarness?.close();await harness?.close();server.close();
+   await browser?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

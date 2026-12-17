@@ -4,6 +4,10 @@ on:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'
+      - "genesis-control/ballot*.mjs"
+      - "genesis-control/quorum.mjs"
+      - "genesis-control/disk-authority.mjs"
+      - "genesis-control/voter-harness.mjs"
       - 'tests/linux-iso/**'
       - 'genesis-storage/disk.mjs'
       - 'genesis-storage/provider.mjs'
@@ -107,7 +111,7 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
-      - name: Boot Linux from Genesis CD and exercise writable disk across two real provider losses and repair
+      - name: Verify Linux disk writes with quorum after losing two voters and two data providers
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: No persisted build artifacts

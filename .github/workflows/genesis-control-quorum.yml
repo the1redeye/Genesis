@@ -24,6 +24,8 @@ jobs:
         run: node genesis-control/test-quorum.mjs
       - name: Verify recoverable multi-ballot consensus across split votes, process loss and repair
         run: node genesis-control/test-ballot.mjs
+      - name: Verify timeout after quorum publication and mailbox recovery
+        run: node genesis-control/test-mailbox-recovery.mjs
       - name: Logs only
         if: always()
         run: echo "Test signing keys and disk objects exist in temporary runner directories only."

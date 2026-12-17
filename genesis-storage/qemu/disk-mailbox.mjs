@@ -20,7 +20,7 @@ export function installGenesisDiskWorkerBridge(){
   globalThis.Worker=DiskWorker;
   return ()=>{if(globalThis.Worker===DiskWorker)globalThis.Worker=Original;};
 }
-export async function createGenesisDiskMailbox({receipt,providers,onOperation=()=>{},controlGateOffset=null}){
+export async function createGenesisDiskMailbox({receipt,providers,authority=null,onOperation=()=>{},controlGateOffset=null}){
   const browser=typeof window!=='undefined';
   if(browser&&!crossOriginIsolated)throw Error('Disk requires cross-origin isolation');
   if(!Array.isArray(providers)||providers.length!==3||new Set(providers.map(p=>p.id)).size!==3)throw Error('Three distinct providers required');
@@ -34,7 +34,7 @@ export async function createGenesisDiskMailbox({receipt,providers,onOperation=()
 
   const token=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');
   const channel=browser?null:new BroadcastChannel('genesis-disk-v146:'+token);
-  let closed=false,tail=Promise.resolve();
+  let fenced=false,closed=false,tail=Promise.resolve();
   const pending=new Map();
   const finish=(flag,status)=>{
     const won=Atomics.compareExchange(flag,0,0,status)===0;
@@ -42,7 +42,7 @@ export async function createGenesisDiskMailbox({receipt,providers,onOperation=()
     return won;
   };
   function queue(action){
-    const next=tail.then(()=>{if(closed)throw Error('Disk session closed');return action();});
+    const next=tail.then(()=>{if(closed||fenced)throw Error('Disk session closed or requires recovery');return action();});
     tail=next.catch(()=>{});
     return next;
   }
@@ -69,17 +69,18 @@ export async function createGenesisDiskMailbox({receipt,providers,onOperation=()
           if(Atomics.load(flag,0)===0){new Uint8Array(m.buffer,4).set(bytes);if(finish(flag,1))observed(m);}
         }else if(m.op==='write'){
           const candidate=await writeDisk(current,m.offset,payload,peers);
-          // A timed-out worker must never have its rejected write silently
-          // change the live disk receipt. Immutable staged objects may remain.
-          // Elect completion atomically, then publish synchronously before
-          // the event loop can handle any subsequent worker request.
+          if(closed||Atomics.load(flag,0)!==0)return;
+          // A timeout during consensus can leave a chosen write. Block
+          // every subsequent operation until a fresh session recovers.
+          if(authority){fenced=true;await authority.commit(candidate);}
           if(!closed&&Atomics.compareExchange(flag,0,0,1)===0){
-            current=candidate;observed(m);Atomics.notify(flag,0);
+            current=candidate;fenced=false;observed(m);Atomics.notify(flag,0);
           }
         }else{
           // Write-through: all previous successful writes are durable. Flush
           // verifies the exact current generation on every configured replica.
           await Promise.all(peers.map(p=>inspectReplica(current,p)));
+          if(authority){fenced=true;await authority.check(current);fenced=false;}
           if(!closed&&finish(flag,1))observed(m);
         }
       });
@@ -90,7 +91,11 @@ export async function createGenesisDiskMailbox({receipt,providers,onOperation=()
   else channel.onmessage=({data})=>void serve(data);
   return Object.freeze({
     token,size,uri:'genesis-disk://'+token+'/'+size,
-    receipt:()=>current,
+    receipt:()=>{if(fenced)throw Error('Disk requires recovery');return current;},
+    verifyHead:()=>queue(async()=>{
+      if(!authority)throw Error('No disk authority');
+      fenced=true;await authority.check(current);fenced=false;return current;
+    }),
     repair(target){return queue(async()=>{
       const replacement=[...target];
       const recovered=await repairDisk(current,peers,replacement);
@@ -106,6 +111,8 @@ export async function createGenesisDiskMailbox({receipt,providers,onOperation=()
       return queue(async()=>{
         if(!repaired||gateWritten)throw Error('Test gate requires completed repair and is single-use');
         const candidate=await writeDisk(current,controlGateOffset,payload,peers);
+        if(closed)throw Error('Disk session closed');
+        if(authority){fenced=true;await authority.commit(candidate);fenced=false;}
         if(closed)throw Error('Disk session closed');
         current=candidate;gateWritten=true;return current;
       });
