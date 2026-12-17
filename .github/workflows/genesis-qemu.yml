@@ -61,6 +61,13 @@ jobs:
           node smoke/test_boot_proof.mjs
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
+      - name: Install browser test dependencies
+        id: browser_setup
+        run: |
+          npm install --no-save --package-lock=false playwright@1.56.1 xterm@5.3.0 xterm-pty@0.10.1
+          npx playwright install --with-deps chromium
+      - name: Verify Chromium signed ballots with five voters and three survivors
+        run: node smoke/test-browser-quorum.cjs
       - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |
@@ -89,12 +96,6 @@ jobs:
         run: |
           bash ../tests/linux-iso/prepare.sh build-output/writable --writable
           python3 ../tests/linux-iso/native-control.py build-output/writable/genesis-linux.iso --writable
-      - name: Install browser test dependencies
-        id: browser_setup
-        if: always() && steps.compile.outcome == 'success'
-        run: |
-          npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
-          npx playwright install --with-deps chromium
       - name: Control - boot the same local ISO with the patched QEMU
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.bios_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --local-control
