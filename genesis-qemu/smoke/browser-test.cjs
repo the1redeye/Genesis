@@ -10,7 +10,7 @@ assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness,durableHarness,voters,ramPeers,swapHarness,rtcHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -51,7 +51,7 @@ const server=http.createServer(async(req,res)=>{
   }catch{res.writeHead(404);res.end('not found');}
 });
 (async()=>{
- let browser,page;
+ let browser,page,netPeer;
  const logs=[];
  const managed=process.argv.includes('--managed');
  let stopping=false;
@@ -79,6 +79,15 @@ const server=http.createServer(async(req,res)=>{
    }
    browser=await chromium.launch({headless:true});
    page=await browser.newPage();
+   if(managed){
+     netPeer=await browser.newPage();
+     await netPeer.goto('http://127.0.0.1:'+server.address().port+'/genesis-rtc/peer.html');
+     await page.exposeFunction('signalNetworkPeer',offer=>netPeer.evaluate(async offer=>{
+       const {responder}=await import('/genesis-net/link.mjs');
+       window.netSession=await responder(offer);
+       return window.netSession.description;
+     },offer));
+   }
    if(writableMode){
      const {installPool}=await import('../../genesis-rtc/harness.mjs');
      swapHarness=await installPool(browser,page,'http://127.0.0.1:'+server.address().port,'swapRtc',writeLoss?12288:0);
@@ -187,6 +196,23 @@ const server=http.createServer(async(req,res)=>{
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
    if(managed){
      assert.ok(report.bootId);
+     const proof=await netPeer.evaluate(()=>window.netSession.probe());
+     const link=await page.evaluate(()=>window.genesisBootReport.network);
+     assert.equal(link.error,undefined);
+     assert.equal(proof.first,2);assert.equal(proof.last,9);
+     assert.equal(link.received,4096);assert.equal(link.sent,4096);
+     assert.equal(link.bytesPerSecondEachWay,1024);
+     console.log('GENESIS_GUEST_WEBRTC_IP_PASSED',JSON.stringify({link,proof}));
+     process.on('message',async m=>{
+       if(stopping||m?.type!=='network')return;
+       let result=null;
+       try{
+         const probe=await netPeer.evaluate(()=>window.netSession.probe());
+         const stats=await page.evaluate(()=>window.genesisBootReport.network);
+         if(!stats.error&&stats.received===stats.sent&&stats.sent===(probe.last-1)*512)result={...stats,...probe};
+       }catch(e){console.error('Guest network',e.message);}
+       if(process.connected&&!stopping)process.send({type:'network',challenge:m.challenge,body:result});
+     });
      process.on('message',async m=>{
        if(stopping||m?.type!=='health')return;
        let body=null;

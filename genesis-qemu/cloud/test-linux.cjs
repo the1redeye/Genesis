@@ -64,6 +64,15 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     assert.notEqual(a.challenge,b.challenge);
     assert.equal(a.pid,b.pid);
     assert.equal(a.requests,2);assert.equal(b.requests,3);
+    const netURL=service.origin+'/v1/instances/'+id+'/network-check';
+    assert.equal((await fetch(netURL,{method:'POST'})).status,401);
+    const net=await fetch(netURL,{method:'POST',headers:service.headers});
+    assert.equal(net.status,200);
+    const route=await net.json();
+    assert.equal(route.first,10);assert.equal(route.last,17);
+    assert.equal(route.sent,8192);assert.equal(route.received,8192);
+    assert.equal(browser.contexts().length,0);
+    console.log('GENESIS_DETACHED_GUEST_NETWORK_PASSED',JSON.stringify({viaCLI,route}));
     const until=Date.now()+90000;
     while(manager.get().heartbeat<before.heartbeat+5&&Date.now()<until){
       assert.equal(manager.get().state,'ACTIVE');
@@ -80,6 +89,9 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(await third.innerText('#response'),'HTTP 200 · Linux PID '+a.pid+' · port 8080 · request 4');
     console.log('GENESIS_GUEST_HTTP_PASSED',JSON.stringify({viaCLI,pid:a.pid,port:b.port,kernel:a.kernel,
       noViewerRequests:[a.requests,b.requests],reconnectedRequest:4}));
+    await third.click('#network');
+    await third.waitForFunction(()=>document.getElementById('net-result').textContent.includes('8 UDP replies'));
+    assert.match(await third.innerText('#net-result'),/1024 B\/s limit/);
     const resumed=Number(await third.innerText('#beat'));
     assert.ok(resumed>=after.heartbeat);
     if(cli){

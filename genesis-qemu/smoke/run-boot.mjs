@@ -19,7 +19,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let pinnedControl,swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let network,pinnedControl,swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -234,6 +234,12 @@ try {
           await swap.verify(debug);swap.verifyCapacity(debug);
         }
         if(!writableMode||(await writableProbe.advance(debug,proof.heartbeats)&&await ramProbe(span.get(),debug,proof.heartbeats))){
+          if(params.get('managed')==='1'){
+            if(!debug.includes('GENESIS_TUN_READY gen0=10.77.0.1 peer=10.77.0.2 udp=8081'))throw Error('No guest TUN');
+            const {route}=await import('/genesis-net/link.mjs');
+            network=await route(pinnedControl,window.signalNetworkPeer);
+            report.network=network.stats;
+          }
           report.booted=true;report.stage='passed';break;
         }
       }
@@ -262,4 +268,4 @@ try {
     }
   }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}
+finally{network?.close();swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

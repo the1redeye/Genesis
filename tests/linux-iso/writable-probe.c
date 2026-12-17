@@ -67,6 +67,7 @@ static int open_test_disk(void){
 #include "swap-probe.h"
 #include "capacity.h"
 #include "guest-http.h"
+#include "guest-net.h"
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     struct utsname u;
@@ -88,6 +89,7 @@ int main(void){
     test_swap();
     test_capacity();
     init_http(u.release,fd);
+    init_net();
     publish_ram();
     unsigned sequence=0;int second_written=0;
     for(;;){
@@ -104,6 +106,7 @@ int main(void){
         poll_ram();
         poll_http();
         printf("GENESIS_LINUX_HEARTBEAT sequence=%u\n",sequence);
-        sleep(1);
+        if(ram_phase==4){for(int tick=0;tick<20;tick++){poll_net();usleep(50000);}}
+        else sleep(1);
     }
 }

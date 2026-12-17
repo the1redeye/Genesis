@@ -89,6 +89,7 @@ def main():
                             writable_done = bool(re.search(r"(?m)^GENESIS_SWAP_RECOVERED pages=8 faults=[1-9][0-9]*\r?$", data))
                             writable_done = writable_done and bool(re.search(r"(?m)^GENESIS_PRESSURE_VERIFIED bytes=285212672 faults=[1-9][0-9]*\r?$", data))
                             writable_done = writable_done and bool(re.search(r"(?m)^GENESIS_HTTP_READY port=8080 pid=[1-9][0-9]*\r?$", data))
+                            writable_done = writable_done and "GENESIS_TUN_READY gen0=10.77.0.1 peer=10.77.0.2 udp=8081" in data
                 if writable_done and marker and len(beats) >= 3 and beats[-3:] == list(range(beats[-3], beats[-3]+3)):
                     if vm.poll() is not None:
                         raise RuntimeError("Guest exited before its live heartbeat was validated")

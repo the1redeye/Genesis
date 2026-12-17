@@ -31,8 +31,8 @@ function controller(start=launch){
     });
     child.on('error',()=>{if(record.state!=='STOPPING')record.state='ERROR';});
     child.on('message',m=>{
-      if(m?.type==='http'){
-        if(worker===child&&pending?.challenge===m.challenge)pending.finish(m.body);
+      if(m?.type==='http'||m?.type==='network'){
+        if(worker===child&&pending?.type===m.type&&pending.challenge===m.challenge)pending.finish(m.body);
         return;
       }
       if(!['BUILD','ACTIVE'].includes(record.state))return;
@@ -53,7 +53,7 @@ function controller(start=launch){
     if(result?.state==='ACTIVE'&&Date.now()-last>15000)result.state='STALE';
     return result;
   }
-  async function health(id){
+  async function health(id,type='http'){
     const vm=get(id);
     if(vm.state!=='ACTIVE'||!worker?.connected)error(503,'Guest unavailable');
     if(pending)error(429,'Guest gateway busy');
@@ -63,6 +63,12 @@ function controller(start=launch){
       function finish(body){
         if(pending?.challenge!==challenge)return;
         pending=null;clearTimeout(timer);
+        if(type==='network'){
+          if(body?.address==='10.77.0.1'&&body.peer==='10.77.0.2'&&body.frames===8&&body.bytesEachWay===4096&&
+             body.bytesPerSecondEachWay===1024&&body.elapsedMs>=3499&&instance.state==='ACTIVE')resolve(body);
+          else reject(Object.assign(Error('Guest network failed'),{status:502}));
+          return;
+        }
         if(body?.challenge!==challenge||body.kernel!==vm.kernel||body.service!=='genesis-linux'||
            body.port!==8080||!Number.isInteger(body.pid)||body.pid<=1||!Number.isSafeInteger(body.requests)||
            body.requests<2||instance.state!=='ACTIVE'){
@@ -70,8 +76,8 @@ function controller(start=launch){
         }
         resolve({service:body.service,challenge,kernel:body.kernel,pid:body.pid,requests:body.requests,port:body.port});
       }
-      pending={challenge,finish};
-      try{worker.send({type:'health',challenge},err=>{if(err)finish(null);});}catch{finish(null);}
+      pending={challenge,finish,type};
+      try{worker.send({type:type==='http'?'health':'network',challenge},err=>{if(err)finish(null);});}catch{finish(null);}
     });
   }
   async function stop(id){
@@ -106,6 +112,8 @@ async function listen(manager=controller()){
       if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
       if(/^\/v2\.1(?:\/|$)/.test(req.url))return await handleCompute(req,res);
       if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      const net=req.url.match(/^\/v1\/instances\/([a-f0-9-]{36})\/network-check$/);
+      if(net&&req.method==='POST')return send(200,await manager.health(net[1],'network'));
       const health=req.url.match(/^\/v1\/instances\/([a-f0-9-]{36})\/health$/);
       if(health&&req.method==='GET')return send(200,await manager.health(health[1]));
       const route=req.url.match(/^\/v1\/instances(?:\/([a-f0-9-]{36}))?$/);

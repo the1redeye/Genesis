@@ -72,3 +72,21 @@ and 502 on a failed guest response.
 This test covers loopback TCP and the private Genesis application gateway.
 QEMU still uses `-nic none`. There is no guest Ethernet adapter, external
 IP routing, DNS, general web proxy or publicly reachable endpoint.
+
+## Private guest IP route
+
+**Test private WebRTC route** runs eight request and reply exchanges.
+The authenticated API operation is POST /v1/instances/{id}/network-check.
+An isolated Chromium peer sends fresh IPv4 UDP packets from 10.77.0.2
+port 40000 over an ordered WebRTC channel. A fixed guest control buffer
+feeds Linux TUN interface gen0 at 10.77.0.1. A UDP socket on port 8081
+checks the payload and returns a counter with the challenge. Replies come
+back through TUN and WebRTC. This path is separate from HTTP on loopback.
+
+Each trusted sender paces 512-byte IP packets at 1,024 bytes per second,
+with one packet of initial credit. Idle time adds no credit. The checks
+reject unexpected addresses, ports, fragmentation, malformed checksums,
+replayed replies and overlapping requests. This is a private point-to-point test
+on a single machine. There is no public forwarding or guest Ethernet NIC.
+The budget excludes transport overhead, retransmissions, RAM and disk
+traffic. It does not limit total device bandwidth.

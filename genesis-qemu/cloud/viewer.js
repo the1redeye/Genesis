@@ -14,6 +14,8 @@ async function refresh(method='GET'){
     current=await response.json();
     if(previous!==current?.id||current?.state!=='ACTIVE')el('response').hidden=true;
     el('check').hidden=current?.state!=='ACTIVE';
+    el('network').hidden=current?.state!=='ACTIVE';
+    if(previous!==current?.id||current?.state!=='ACTIVE')el('net-result').hidden=true;
     const state=current?.state||'READY';
     el('state').textContent=state;
     el('id').textContent=current?.id||'';
@@ -26,6 +28,7 @@ async function refresh(method='GET'){
     el('create').disabled=false;
     el('stop').hidden=!['ACTIVE','BUILD','STALE','ERROR'].includes(state);
   }catch(e){
+    el('network').hidden=true;el('net-result').hidden=true;
     el('check').hidden=true;el('response').hidden=true;el('state').textContent='OFFLINE';el('note').textContent=e.message;
     el('create').disabled=true;el('stop').hidden=true;
   }finally{busy=false;}
@@ -36,7 +39,7 @@ refresh();setInterval(()=>refresh(),1500);
 
 el('check').onclick=async()=>{
   const id=current.id;
-  el('check').disabled=true;
+  el('check').disabled=true;el('network').disabled=true;
   try{
     const r=await fetch('/v1/instances/'+id+'/health',{headers:{Authorization:'Bearer '+token}});
     if(!r.ok)throw Error('Guest did not respond');
@@ -50,5 +53,20 @@ el('check').onclick=async()=>{
       el('response').textContent='Guest HTTP check failed. Try again.';
       el('response').hidden=false;
     }
-  }finally{el('check').disabled=false;}
+  }finally{el('check').disabled=false;el('network').disabled=false;}
+};
+el('network').onclick=async()=>{
+  const id=current.id;
+  const result=el('net-result');
+  el('check').disabled=true;el('network').disabled=true;
+  result.hidden=false;
+  result.textContent='Checking the private route…';
+  try{
+    const r=await fetch('/v1/instances/'+id+'/network-check',{method:'POST',headers:{Authorization:'Bearer '+token}});
+    if(!r.ok)throw Error('Route unavailable');
+    const proof=await r.json();
+    if(current?.id===id&&current.state==='ACTIVE')
+      result.textContent=proof.address+' · '+proof.frames+' UDP replies · '+proof.elapsedMs+' ms · '+proof.bytesPerSecondEachWay+' B/s limit per direction';
+  }catch{result.textContent='Private route check failed. Try again.';}
+  finally{el('check').disabled=false;el('network').disabled=false;}
 };

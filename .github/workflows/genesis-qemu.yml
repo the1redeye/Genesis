@@ -4,6 +4,7 @@ on:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'
+      - 'genesis-net/**'
       - 'genesis-openstack/**'
       - 'genesis-ram/**'
       - 'genesis-rtc/**'
@@ -67,6 +68,7 @@ jobs:
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
           node ../genesis-ram/test-guest-http.mjs
+          node ../genesis-net/test-ip.mjs
           node ../genesis-ram/test-swap.mjs
           node ../genesis-ram/test-pressure-loss.mjs
           node ../genesis-ram/test-inflight.mjs
