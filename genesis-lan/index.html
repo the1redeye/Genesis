@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis · LAN memory test</title>
+<style>
+body{background:#0a1722;color:#e8f3fc;font:17px/1.55 system-ui;margin:7vh auto;padding:0 6%;max-width:34rem}
+small{letter-spacing:.16em;color:#71dfcf;font-weight:bold}h1{line-height:1.15}
+section{padding:1.2em;background:#132b3c;border-radius:1em}
+progress{width:100%;accent-color:#71dfcf}button{border:none;border-radius:12px;background:#71dfcf;color:#082334;font:inherit;font-weight:bold;padding:.8em;width:100%;margin-top:1em}
+p{overflow-wrap:anywhere}pre{font-size:.8rem;white-space:pre-wrap}footer{color:#abc2d4;font-size:.9rem}
+</style>
+<small>GENESIS / LAN LAB</small><h1 id="role">Memory recovery</h1>
+<section><progress id="meter" max="100"></progress><p id="status" aria-live="polite">Connecting…</p>
+<button id="leave" hidden>Disconnect provider</button></section>
+<pre id="result"></pre><button hidden id="copy">Copy summary</button>
+<footer>Keep this page open and in the foreground. This test uses random data in volatile memory. It does not start a VM.</footer>
+<script type="module" src="/genesis-lan/app.mjs"></script></html>

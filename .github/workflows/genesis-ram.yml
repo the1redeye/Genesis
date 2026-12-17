@@ -4,6 +4,8 @@ on:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-ram/**'
+      - 'genesis-lan/**'
+      - 'genesis-rtc/**'
       - 'genesis-storage/disk.mjs'
       - '.github/workflows/genesis-ram.yml'
   workflow_dispatch:
@@ -26,3 +28,5 @@ jobs:
           npm install --no-save --package-lock=false playwright@1.56.1
           npx playwright install --with-deps chromium
       - run: node test.mjs --browser
+      - name: Verify LAN pairing and repair with separate Chromium processes
+        run: NODE_PATH="$PWD/node_modules" node ../genesis-lan/test.cjs
