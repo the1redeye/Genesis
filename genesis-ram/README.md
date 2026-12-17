@@ -50,7 +50,7 @@ transparent page fault handling, capacity expansion or host failover.
 
 ## Linux anonymous memory and swap
 
-The writable fixture also has a separate 16 MiB blank virtual device on
+The writable fixture also has a separate 192 MiB blank virtual device on
 IDE index 1. Native QEMU uses a disposable raw device for the control.
 Browser QEMU serves this device from a separate group of volatile RAM
 peers using the existing block transport. Linux creates the swap header
@@ -70,3 +70,25 @@ swap device. The test explicitly induces eviction. QEMU still allocates
 its base RAM locally, and the volatile page table needs its original owner.
 This small test backend has no slot reclamation or long-running capacity
 guarantee. A failed or ambiguous write fences the device.
+
+## Working set above the assigned RAM limit
+
+After the eight-page loss experiment the backend repairs the swap device
+before returning the last restored page. The guest then allocates 272 MiB
+of anonymous pages with 256 MiB of assigned RAM and a 192 MiB swap device.
+The native fixture uses a disposable local device as a control. The browser
+fixture uses five independent volatile peers. It writes every 64-bit word
+from a per-page sequence seeded at runtime and keeps the allocation live
+through the peak measurement. It verifies every word, releasing each
+1 MiB chunk only after checking it. Linux chooses which pages to reclaim
+under pressure. Acceptance requires a swap usage increase of at least
+16 MiB, a major page fault during verification and at least 4,096 distinct
+capacity slots written and read through the browser transport.
+
+For this second phase each peer holds one mutable shard per occupied
+swap slot. The single writer batches up to 16 pages per request, checks
+all five shard readbacks, and keeps SHA-256 digests for reconstruction.
+An ambiguous write fences the device. The capacity phase runs after
+repair, without another injected failure. It measures virtual memory
+capacity on one physical host. It does not expand the emulator's base
+RAM, distribute CPU execution or provide durable swap across restarts.

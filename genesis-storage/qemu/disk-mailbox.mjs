@@ -125,7 +125,7 @@ export async function createGenesisDiskMailbox({receipt,providers,authority=null
 
 // Use the existing QEMU worker transport with an independent volatile backend.
 export function attachVolatileDevice(size,transfer){
-  if(!Number.isSafeInteger(size)||size<4096||size>64*1024*1024||size%4096)throw Error('Invalid volatile geometry');
+  if(!Number.isSafeInteger(size)||size<4096||size>192*1024*1024||size%4096)throw Error('Invalid volatile geometry');
   const token=crypto.randomUUID().replaceAll('-','');
   let tail=Promise.resolve(),closed=false,fenced=false;
   function receive({buffer,op,length,offset}){

@@ -65,6 +65,7 @@ static int open_test_disk(void){
 }
 #include "ram-probe.h"
 #include "swap-probe.h"
+#include "capacity.h"
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     struct utsname u;
@@ -84,6 +85,7 @@ int main(void){
     puts("GENESIS_DISK_FIRST_WRITE_OK");
     init_ram();
     test_swap();
+    test_capacity();
     unsigned sequence=0;int second_written=0;
     for(;;){
         get_block(fd,readback,FIRST_OFFSET);

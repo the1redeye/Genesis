@@ -1,10 +1,12 @@
+import {capacityStore} from './capacity.mjs';
 import {createPager,PAGE} from './pages.mjs';
 import {httpProvider} from '../genesis-storage/disk.mjs';
-const SIZE=16*1024*1024;
+const SIZE=192*1024*1024;
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
 export function swapBackend(config,kill,report){
   const peers=config.map(httpProvider);
   const pager=createPager(peers.slice(0,5),SIZE/PAGE);
+  const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report);
   const written=new Map(),recovered=new Map();
   const state=report.swap={writtenPages:0,restoredPages:0,lost:[],flushes:0};
   function record(map,n,start,len){
@@ -19,6 +21,21 @@ export function swapBackend(config,kill,report){
       for(let pos=0;pos<length;){
         const n=Math.floor((offset+pos)/PAGE),start=(offset+pos)%PAGE;
         const len=Math.min(PAGE-start,length-pos);
+        if(state.repairedSlots&&n){
+          const writing=op==='write';
+          if(!start&&len===PAGE&&(writing||capacity.has(n))){
+            let count=1;
+            while(count<16&&pos+(count+1)*PAGE<=length&&(writing||capacity.has(n+count)))count++;
+            if(writing)await capacity.write(n,payload.subarray(pos,pos+count*PAGE));
+            else output.set(await capacity.read(n,count),pos);
+            pos+=count*PAGE;continue;
+          }
+          const bytes=capacity.has(n)?await capacity.read(n,1):await pager.read(n);
+          if(writing){
+            bytes.set(payload.subarray(pos,pos+len),start);await capacity.write(n,bytes);
+          }else output.set(bytes.subarray(start,start+len),pos);
+          pos+=len;continue;
+        }
         if(op==='write'){
           const page=len===PAGE?new Uint8Array(PAGE):await pager.read(n);
           page.set(payload.subarray(pos,pos+len),start);
@@ -35,6 +52,9 @@ export function swapBackend(config,kill,report){
           output.set(page.subarray(start,start+len),pos);
           if(n&&written.has(n)&&state.lost.length)state.restoredPages=record(recovered,n,start,len);
         }
+        if(!state.repairedSlots&&state.restoredPages===8){
+          state.repairedSlots=await pager.repair([peers[5],peers[6],...peers.slice(2,5)]);
+        }
         pos+=len;
       }
       return output;
@@ -46,9 +66,8 @@ export function swapBackend(config,kill,report){
     check(markers.length===3&&markers[0]==='GENESIS_SWAP_ACTIVE'&&markers[1]==='GENESIS_SWAP_NONRESIDENT pages=8'&&match,'Missing Linux swap proof');
     check(!state.error&&state.writtenPages===8&&state.restoredPages===8&&state.lost.length===2,'Incomplete remote swap recovery');
     state.majorFaults=Number(match[1]);
-    state.repairedSlots=await pager.repair([peers[5],peers[6],...peers.slice(2,5)]);
     check(state.repairedSlots===9,'Expected swap header and eight pages');
     state.passed=true;
   }
-  return {size:SIZE,transfer,verify};
+  return {size:SIZE,transfer,verify,verifyCapacity:capacity.verify};
 }

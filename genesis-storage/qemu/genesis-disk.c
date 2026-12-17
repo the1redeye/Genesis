@@ -11,7 +11,7 @@
 #include "block/block_int.h"
 #include <emscripten.h>
 
-#define GENESIS_DISK_MAX (64 * 1024 * 1024)
+#define GENESIS_DISK_MAX (192 * 1024 * 1024)
 #define GENESIS_DISK_IO_MAX (64 * 1024)
 #define GENESIS_DISK_TIMEOUT 30000
 enum { GENESIS_DISK_READ = 0, GENESIS_DISK_WRITE = 1, GENESIS_DISK_FLUSH = 2 };

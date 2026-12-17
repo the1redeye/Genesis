@@ -2,7 +2,7 @@
 // and faults anonymous pages back in on ordinary memory loads.
 #include <sys/swap.h>
 #include <sys/resource.h>
-#define SWAP_SIZE (16U*1024*1024)
+#define SWAP_SIZE (192U*1024*1024)
 #define WORK_PAGES 8
 static void check_workload(volatile uint32_t *p,const uint64_t *expected){
     for(unsigned i=0;i<WORK_PAGES;i++)

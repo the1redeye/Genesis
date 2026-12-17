@@ -80,7 +80,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
-   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:linuxMode?900000:210000});
+   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
    fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
    assert.equal(report.stage,'passed',JSON.stringify(report));
@@ -108,6 +108,10 @@ const server=http.createServer(async(req,res)=>{
      if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
    }
    if(writableMode){
+     const cap=report.capacity;
+     assert.ok(cap.passed&&cap.verifiedMiB>cap.assignedMiB&&cap.majorFaults>0);
+     assert.ok(cap.readSlots>=4096&&cap.writtenSlots>=4096);
+     console.log('GENESIS_LINUX_MEMORY_CAPACITY_PASSED',JSON.stringify(cap));
      const swap=report.swap;
      assert.ok(swap.passed&&swap.majorFaults>0);
      assert.equal(swap.restoredPages,8);assert.equal(swap.repairedSlots,9);

@@ -26,5 +26,14 @@ try{
   await assert.rejects(backend.verify(''),/Missing Linux/);
   await backend.verify('GENESIS_SWAP_ACTIVE\nGENESIS_SWAP_NONRESIDENT pages=8\nGENESIS_SWAP_RECOVERED pages=8 faults=1\n');
   assert.deepEqual(await io('read',4096,32768),data);
+  const batch=crypto.getRandomValues(new Uint8Array(65536));
+  await io('write',4096,65536,batch);
+  assert.deepEqual(await io('read',4096,65536),batch);
+  const patch=crypto.getRandomValues(new Uint8Array(1024));
+  await io('write',4096+3584,1024,patch);batch.set(patch,3584);
+  assert.deepEqual(await io('read',4096,65536),batch);
+  assert.equal(report.capacity.readSlots,16);
+  assert.throws(()=>backend.verifyCapacity(''),/Incomplete/);
+  assert.throws(()=>backend.verifyCapacity('GENESIS_PRESSURE_BEGIN usable=200000000 swap=190000000\nGENESIS_PRESSURE_FULL pages=69632 swapDelta=20000000\nGENESIS_PRESSURE_VERIFIED bytes=285212672 faults=1\n'),/Insufficient distinct/);
   console.log('SWAP_MAILBOX_SYNTHETIC_MARKERS_PASSED',report);
 }finally{device?.close();await peers.close();}

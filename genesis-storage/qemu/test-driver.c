@@ -76,7 +76,7 @@ int main(void){
     CHECK(open_with(&bs,ok,BDRV_O_RDWR)==0&&genesis_disk_getlength(&bs)==sizeof(backing)&&s.writable,"valid writable geometry and token");
     CHECK(open_with(&bs,"genesis-disk://x123456789abcdef0123456789abcdef/4194304",0)==-EINVAL,"invalid token rejected");
     CHECK(open_with(&bs,"genesis-disk://0123456789abcdef0123456789abcdef/512",0)==-EINVAL,"invalid disk block geometry rejected");
-    CHECK(open_with(&bs,"genesis-disk://0123456789abcdef0123456789abcdef/67112960",0)==-EINVAL,"oversized disk rejected");
+    CHECK(open_with(&bs,"genesis-disk://0123456789abcdef0123456789abcdef/201330688",0)==-EINVAL,"oversized disk rejected");
     CHECK(open_with(&bs,ok,BDRV_O_RDWR)==0,"valid session restored");
     size_t len=2*65536+512;uint8_t *buf=malloc(len);assert(buf);
     QEMUIOVector q={buf,len};for(size_t i=0;i<len;i++)buf[i]=(uint8_t)(i*13+7);

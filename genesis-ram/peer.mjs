@@ -6,6 +6,27 @@ import {WIDTH} from './pages.mjs';
 const token=process.env.RAM_TOKEN,allowedOrigin=process.env.RAM_ORIGIN;
 if(!token||token.length<32||!allowedOrigin)throw Error('Missing RAM configuration');
 const pages=new Map(),limit=128;
+// Capacity experiment: mutable fixed-size shards, one writer, at most
+// 192 MiB of logical slots. The client fences on ambiguous writes.
+const slots=new Map();
+async function batch(req,res,finish){
+  const length=Number(req.headers['content-length']);
+  if(!Number.isInteger(length)||length<6||length>6+16*WIDTH)return finish(413);
+  const chunks=[];let received=0;
+  for await(const c of req){received+=c.length;if(received>length)return finish(413);chunks.push(c);}
+  const body=Buffer.concat(chunks);
+  if(body.length!==length)return finish(400);
+  const write=body[0],count=body[1],first=body.readUInt32LE(2);
+  if(write>1||count<1||count>16||first<1||first+count>49152||length!==6+write*count*WIDTH)return finish(400);
+  const reply=Buffer.alloc(count*WIDTH);
+  for(let i=0;i<count;i++){
+    if(write)slots.set(first+i,Buffer.from(body.subarray(6+i*WIDTH,6+(i+1)*WIDTH)));
+    const data=slots.get(first+i);if(!data)return finish(404);
+    data.copy(reply,i*WIDTH);
+  }
+  res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':reply.length,'Cache-Control':'no-store'});
+  res.end(reply);
+}
 const authorised=value=>{
   const a=Buffer.from(value||''),b=Buffer.from('Bearer '+token);
   return a.length===b.length&&timingSafeEqual(a,b);
@@ -19,12 +40,16 @@ const server=http.createServer(async(req,res)=>{
     res.setHeader('Cross-Origin-Resource-Policy','cross-origin');
     res.setHeader('Vary','Origin');
     if(req.method==='OPTIONS'){
-      res.setHeader('Access-Control-Allow-Methods','GET, PUT, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods','GET, PUT, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers','authorization, content-type');
+      res.setHeader('Access-Control-Max-Age','600');
       return finish(204);
     }
   }
   if(!authorised(req.headers.authorization))return finish(401);
+  if(req.method==='POST'&&req.url==='/slots'){
+    try{return await batch(req,res,finish);}catch{return finish(500);}
+  }
   const match=/^\/objects\/([a-f0-9]{64})$/.exec(req.url);
   if(!match)return finish(404);
   const hash=match[1];

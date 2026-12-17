@@ -178,7 +178,7 @@ try {
   if(writableProbe)restoreDiskBridge=writableProbe.install();
   mod=await createQEMU(options);
   report.moduleReady=true;display();
-  const deadline=performance.now()+(linuxMode?600000:180000);
+  const deadline=performance.now()+(writableMode?2400000:linuxMode?600000:180000);
   let repairCompleted=false;
   const readGuest=()=>{try{return mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{return '';}};
   const linuxProof=debug=>{
@@ -218,7 +218,7 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
-        if(writableMode&&!report.swap.passed)await swap.verify(debug);
+        if(writableMode&&!report.swap.passed){await swap.verify(debug);swap.verifyCapacity(debug);}
         if(!writableMode||(await writableProbe.advance(debug,proof.heartbeats)&&await ramProbe(span.get(),debug,proof.heartbeats))){
           report.booted=true;report.stage='passed';break;
         }
