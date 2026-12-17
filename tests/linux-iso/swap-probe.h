@@ -54,7 +54,14 @@ static void test_swap(void){
         usleep(200000);
         if(mincore(area,len,resident))fail("mincore");
         remaining=0;
-        for(unsigned i=0;i<WORK_PAGES;i++)remaining+=resident[i]&1;
+        // The first pass may leave clean pages in the swap cache with
+        // no present PTE. Remap only those still resident so a second
+        // reclaim pass can discard them without reading evicted pages.
+        for(unsigned i=0;i<WORK_PAGES;i++)if(resident[i]&1){
+            remaining++;
+            (void)p[i*(BLOCK/4)];
+        }
+        printf("GENESIS_RECLAIM pass=%d resident=%u\n",tries+1,remaining);
     }
     if(remaining)fail("pages-still-resident");
     puts("GENESIS_SWAP_NONRESIDENT pages=8");
