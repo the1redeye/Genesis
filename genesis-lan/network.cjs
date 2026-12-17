@@ -109,7 +109,7 @@ async function run(){
       const hold=first.includes(i)?1:second.includes(i)?258:0;
       clients.push(start(i,labRun.links[i],automatic?hold:0,onPending));
     }
-    await page.goto(automatic?labRun.links[0].replace('/#','/?recovery#'):labRun.links[0],{waitUntil:'commit'});
+    await page.goto(automatic?labRun.links[0].replace('/#','/#recovery-'):labRun.links[0],{waitUntil:'commit'});
     async function stage(expected){
       await page.waitForFunction(s=>[s,'failed'].includes(document.body?.dataset.stage),expected,{timeout:expected==='writing'?50000:150000});
       assert.equal(await page.getAttribute('body','data-stage'),expected,await page.innerText('#status'));
