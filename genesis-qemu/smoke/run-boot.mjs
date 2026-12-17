@@ -18,7 +18,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -172,7 +172,13 @@ try {
   if(linuxMode&&typeof globalThis.Worker==="function"){
     const {installSpan,liveProbe}=await import('/genesis-ram/live.mjs');
     span=installSpan();
-    if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
+    if(writableMode&&params.get('loss')==='write'){
+      const {connectPool}=await import('/genesis-rtc/transport.mjs');
+      const ids=await window.rtcIds();
+      rtcPool=await connectPool(ids,window.rtcSignal,window.rtcDrop);
+      ramProbe=liveProbe(ids.map(sessionId=>({sessionId})),rtcPool.kill,report,rtcPool.peers);
+      report.ram.rtc=rtcPool.stats;
+    }else if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
   }
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   if(writableProbe)restoreDiskBridge=writableProbe.install();
@@ -231,4 +237,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}
+finally{rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

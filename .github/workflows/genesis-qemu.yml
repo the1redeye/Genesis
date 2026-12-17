@@ -5,6 +5,7 @@ on:
     paths:
       - 'genesis-qemu/**'
       - 'genesis-ram/**'
+      - 'genesis-rtc/**'
       - "genesis-control/ballot*.mjs"
       - "genesis-control/quorum.mjs"
       - "genesis-control/disk-authority.mjs"
@@ -72,6 +73,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Verify Chromium signed ballots with five voters and three survivors
         run: node smoke/test-browser-quorum.cjs
+      - name: Verify WebRTC paging across isolated browser sessions before compiling
+        run: NODE_PATH="$PWD/node_modules" node ../genesis-rtc/test.cjs
       - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |
@@ -119,7 +122,7 @@ jobs:
       - name: Verify 272 MiB on a 256 MiB Linux guest during two active swap provider failures and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
-      - name: Lose two swap providers during Linux page-out and require additional writes and verified reads
+      - name: Verify active swap write loss and live Linux RAM recovery over WebRTC
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk --loss-on-write
       - name: No persisted build artifacts

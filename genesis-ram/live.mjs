@@ -20,8 +20,8 @@ export function installSpan(){
   globalThis.Worker=RamWorker;
   return {get:()=>ram,close:()=>{globalThis.Worker=Original;}};
 }
-export function liveProbe(config,kill,report){
-  const peers=config.map(httpProvider),pager=createPager(peers.slice(0,5),N);
+export function liveProbe(config,kill,report,providers=null){
+  const peers=providers??config.map(httpProvider),pager=createPager(peers.slice(0,5),N);
   const state=report.ram={phase:0,pages:N,bytes:N*PAGE,losses:[],guestChecks:[],repaired:0};
   let pages,cmd,digests,previous,finished;
   function locate(ram){
@@ -52,7 +52,7 @@ export function liveProbe(config,kill,report){
   async function restore(round){
     const indices=round===1?[0,1]:[2,3];
     const pids=await kill(indices);
-    check(pids.length===2&&pids.every((pid,i)=>pid===config[indices[i]].pid),'Unverified RAM process loss');
+    check(pids.length===2&&pids.every((pid,i)=>pid===(config[indices[i]].sessionId??config[indices[i]].pid)),'Unverified RAM process loss');
     state.losses.push(pids);
     for(const [i,p] of pages.entries()){
       check(p.every(x=>!x),'Guest changed evicted RAM');

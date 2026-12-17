@@ -15,8 +15,8 @@ function windowModule(){
   ]);
   return new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
 }
-export async function exercise(config,kill){
-  const peers=config.map(httpProvider),pager=createPager(peers.slice(0,5),32);
+export async function exercise(config,kill,providers=null){
+  const peers=providers??config.map(httpProvider),pager=createPager(peers.slice(0,5),32);
   const {mem,put,get}=windowModule(),window=new Uint8Array(mem.buffer);
   const expected=[],count=32;
   check(window.length===65536,'Unexpected WASM capacity');
@@ -36,7 +36,7 @@ export async function exercise(config,kill){
   }
   check(window.every(x=>!x),'Dirty window');
   const lost=await kill([0,1]);
-  check(lost.length===2&&lost.every((pid,i)=>pid===config[i].pid),'Wrong processes lost');
+  check(lost.length===2&&lost.every((pid,i)=>pid===(config[i].sessionId??config[i].pid)),'Wrong processes lost');
   await scan();
   await reject(()=>pager.write(0,new Uint8Array(PAGE)));
   check(await sha256(await pager.read(0))===expected[0],'Failed write changed page');
@@ -47,7 +47,7 @@ export async function exercise(config,kill){
   check(await pager.write(0,window.subarray(0,PAGE))===2,"Failed post-repair write");window.fill(0);
   // Remove two more original providers. Every read now needs both replacements.
   const lostAgain=await kill([2,3]);
-  check(lostAgain.length===2&&lostAgain.every((pid,i)=>pid===config[i+2].pid),'Second loss not confirmed');
+  check(lostAgain.length===2&&lostAgain.every((pid,i)=>pid===(config[i+2].sessionId??config[i+2].pid)),'Second loss not confirmed');
   await scan();
   await kill([4]);await reject(()=>pager.read(0));
   return {pages:count,verifiedBytesPerScan:count*PAGE,wasmBytes:window.length,firstLoss:lost,

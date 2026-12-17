@@ -8,9 +8,9 @@ const writableMode=process.argv.includes('--writable-disk');
 const linuxMode=process.argv.includes('--linux-iso')||writableMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
-let harness,durableHarness,voters,ramPeers,swapPeers;
+let harness,durableHarness,voters,ramPeers,swapPeers,rtcHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -62,7 +62,7 @@ const server=http.createServer(async(req,res)=>{
      const {createDurableHarness}=await import('../../genesis-storage/qemu/provider-harness.mjs');
      const {startRamPeers}=await import('../../genesis-ram/harness.mjs');
      swapPeers=await startRamPeers('http://127.0.0.1:'+server.address().port,9);
-     ramPeers=await startRamPeers('http://127.0.0.1:'+server.address().port);
+     if(!writeLoss)ramPeers=await startRamPeers('http://127.0.0.1:'+server.address().port);
      const {createVoters}=await import('../../genesis-control/voter-harness.mjs');
      voters=await createVoters('http://127.0.0.1:'+server.address().port);
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
@@ -72,8 +72,13 @@ const server=http.createServer(async(req,res)=>{
    if(writableMode){
      await page.exposeFunction('swapEndpoints',()=>swapPeers.configs);
      await page.exposeFunction('loseSwapPeers',indices=>swapPeers.kill(indices));
-     await page.exposeFunction('ramEndpoints',()=>ramPeers.configs);
-     await page.exposeFunction('loseRamPeers',indices=>ramPeers.kill(indices));
+     if(writeLoss){
+       const {installPool}=await import('../../genesis-rtc/harness.mjs');
+       rtcHarness=await installPool(browser,page,'http://127.0.0.1:'+server.address().port);
+     }else{
+       await page.exposeFunction('ramEndpoints',()=>ramPeers.configs);
+       await page.exposeFunction('loseRamPeers',indices=>ramPeers.kill(indices));
+     }
    }
    page.on('console',m=>logs.push(m.type()+': '+m.text()));
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
@@ -133,6 +138,11 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(ram.passed,true);assert.equal(ram.repaired,8);
      assert.deepEqual(ram.guestChecks,[1,2]);assert.equal(new Set(ram.losses.flat()).size,4);
      assert.ok(ram.endHeartbeat>=ram.startHeartbeat+2);
+     if(writeLoss){
+       await rtcHarness.verify(ram.rtc);
+       assert.deepEqual(ram.losses.flat(),ram.rtc.slice(0,4).map(s=>s.id));
+       console.log('GENESIS_LINUX_RTC_PAGES_PASSED',JSON.stringify(ram.rtc));
+     }
      console.log('GENESIS_LINUX_RAM_RECOVERY_PASSED',JSON.stringify(ram));
      const w=report.writable;
      assert.equal(w.stage,'passed');assert.equal(w.firstWriteBytes,4096);assert.equal(w.firstReadBytesAfterLoss,4096);assert.equal(w.secondWriteBytes,4096);
@@ -159,6 +169,6 @@ const server=http.createServer(async(req,res)=>{
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
-   await browser?.close();await swapPeers?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
+   await rtcHarness?.close();await browser?.close();await swapPeers?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

@@ -1,0 +1,122 @@
+// Trusted lab signalling exchanges only session descriptions. All shard
+// traffic uses reliable ordered binary WebRTC data channels.
+import {WIDTH} from '../genesis-ram/pages.mjs';
+import {sha256} from '../genesis-storage/disk.mjs';
+const label='genesis-shards-v1',HEADER=37,limit=128;
+const check=(ok,why)=>{if(!ok)throw Error(why)};
+function waitFor(target,event,ready,ms=15000){
+  return new Promise((resolve,reject)=>{
+    const finish=()=>{target.removeEventListener(event,watch);clearTimeout(timer);};
+    const watch=()=>{if(ready()){finish();resolve();}};
+    const timer=setTimeout(()=>{finish();reject(Error('RTC timeout waiting for '+event));},ms);
+    target.addEventListener(event,watch);watch();
+  });
+}
+function connection(){return new RTCPeerConnection({iceServers:[]});}
+async function local(pc,description){
+  await pc.setLocalDescription(description);
+  await waitFor(pc,'icegatheringstatechange',()=>pc.iceGatheringState==='complete');
+  check(pc.localDescription.sdp.includes('a=candidate:'),'Missing local ICE candidates');
+  return pc.localDescription.toJSON();
+}
+function bindProvider(dc,stats){
+  const objects=new Map();
+  dc.binaryType='arraybuffer';
+  let busy=0;
+  dc.onmessage=async({data})=>{
+    if(++busy>16){dc.close();return;}
+    try{
+      check(data instanceof ArrayBuffer&&(data.byteLength===HEADER||data.byteLength===HEADER+WIDTH),'Frame size');
+      const view=new Uint8Array(data),op=view[4];
+      const hash=Array.from(view.subarray(5,HEADER),x=>x.toString(16).padStart(2,'0')).join('');
+      let payload;
+      if(op===1&&view.length===HEADER+WIDTH){
+        const bytes=view.slice(HEADER);
+        check(await sha256(bytes)===hash,'Shard digest');
+        check(objects.has(hash)||objects.size<limit,'Peer capacity');
+        objects.set(hash,bytes);stats.puts++;stats.objects=objects.size;
+      }else if(op===0&&view.length===HEADER){
+        payload=objects.get(hash);check(payload,'Unknown shard');stats.gets++;
+      }else throw Error('Invalid operation');
+      const reply=new Uint8Array(5+(payload?.length||0));
+      reply.set(view.subarray(0,5));if(payload)reply.set(payload,5);
+      dc.send(reply);
+    }catch{
+      if(data instanceof ArrayBuffer&&data.byteLength>=5&&dc.readyState==='open'){
+        const err=new Uint8Array(data.slice(0,5));err[4]=255;dc.send(err);
+      }else dc.close();
+    }finally{busy--;}
+  };
+}
+export async function answer(offer){
+  const pc=connection(),stats={objects:0,gets:0,puts:0};
+  let channel;
+  pc.ondatachannel=({channel:dc})=>{
+    if(channel||dc.label!==label){dc.close();return;}
+    channel=dc;bindProvider(dc,stats);
+  };
+  const description=await (async()=>{
+    await pc.setRemoteDescription(offer);return local(pc,await pc.createAnswer());
+  })();
+  return {description,stats,close:()=>pc.close()};
+}
+async function connect(id,signal){
+  const pc=connection(),dc=pc.createDataChannel(label,{ordered:true}),pending=new Map();
+  dc.binaryType='arraybuffer';
+  const stats={id,gets:0,puts:0};
+  let seq=0;
+  function rejectAll(){
+    for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('RTC peer closed'));}
+    pending.clear();
+  }
+  dc.onclose=rejectAll;dc.onerror=rejectAll;
+  dc.onmessage=({data})=>{
+    if(!(data instanceof ArrayBuffer)||data.byteLength<5){dc.close();return;}
+    const n=new DataView(data).getUint32(0),p=pending.get(n);
+    if(!p)return;
+    clearTimeout(p.timer);pending.delete(n);
+    if(new Uint8Array(data)[4]!==p.op||data.byteLength!==(p.op?5:5+WIDTH)){
+      p.reject(Error('Rejected RTC response'));return;
+    }
+    if(p.op)stats.puts++;else stats.gets++;
+    p.resolve(p.op?undefined:new Uint8Array(data,5));
+  };
+  async function call(hash,bytes){
+    check(dc.readyState==='open'&&pending.size<16,'RTC unavailable');
+    check(/^[0-9a-f]{64}$/.test(hash)&&(!bytes||bytes.length===WIDTH),'Invalid shard');
+    const op=bytes?1:0,n=++seq;
+    const frame=new Uint8Array(HEADER+(bytes?.length||0));
+    new DataView(frame.buffer).setUint32(0,n);frame[4]=op;
+    frame.set(hash.match(/../g).map(x=>parseInt(x,16)),5);
+    if(bytes)frame.set(bytes,HEADER);
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{pending.delete(n);reject(Error('RTC reply timeout'));},5000);
+      pending.set(n,{resolve,reject,timer,op});
+      try{dc.send(frame);}catch(e){pending.delete(n);clearTimeout(timer);reject(e);}
+    });
+  }
+  try{
+    const offer=await local(pc,await pc.createOffer());
+    await pc.setRemoteDescription(await signal(id,offer));
+    await waitFor(dc,'open',()=>dc.readyState==='open');
+    return {id,get:h=>call(h),put:(h,b)=>call(h,b),stats,
+      async disconnected(){
+        await waitFor(dc,'close',()=>dc.readyState==='closed',10000);
+        stats.closed=true;
+      },close(){rejectAll();pc.close();}};
+  }catch(e){pc.close();throw e;}
+}
+export async function connectPool(ids,signal,drop){
+  check(ids.length===7&&new Set(ids).size===7,'Expected seven unique sessions');
+  const results=await Promise.allSettled(ids.map(id=>connect(id,signal)));
+  const peers=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
+  const close=()=>peers.forEach(p=>p.close());
+  if(peers.length!==ids.length){close();throw results.find(r=>r.status==='rejected').reason;}
+  async function kill(indices){
+    const lost=await drop(indices);
+    check(lost.length===indices.length&&lost.every((id,i)=>id===ids[indices[i]]),'Wrong browser sessions closed');
+    await Promise.all(indices.map(i=>peers[i].disconnected()));
+    return lost;
+  }
+  return {peers,kill,close,stats:peers.map(p=>p.stats)};
+}
