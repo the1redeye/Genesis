@@ -54,7 +54,7 @@ done
 SH
 if [[ "$WRITABLE" == 1 ]]; then
   # Actual x86_64 PID-1 program with aligned direct block I/O and fsync.
-  gcc -static -Os -s -Wall -Wextra -Werror "$ROOT/writable-probe.c" -o "$TMP/init/genesis-probe-init"
+  gcc -static -pthread -Os -s -Wall -Wextra -Werror "$ROOT/writable-probe.c" -o "$TMP/init/genesis-probe-init"
 fi
 chmod 755 "$TMP/init/genesis-probe-init"
 (cd "$TMP/init"; printf '%s\n' genesis-probe-init | cpio -o -H newc) | gzip -n > "$TMP/probe-init.gz"

@@ -54,6 +54,8 @@ const server=http.createServer(async(req,res)=>{
  let browser,page,netPeer;
  const logs=[];
  const managed=process.argv.includes('--managed');
+ const paired=managed&&process.argv.includes('--pair');
+ const prefix=paired?'pair-'+process.pid+'-':'';
  let stopping=false;
  function stop(){
    stopping=true;
@@ -64,8 +66,8 @@ const server=http.createServer(async(req,res)=>{
    process.on('message',m=>{if(m==='stop')stop();});
    process.once('disconnect',stop);
  }
- const reportName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
- const logName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
+ const reportName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -104,6 +106,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    if(stopping)return;
+   if(paired)query.set('pair','1');
    if(managed)query.set('managed','1');
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
@@ -219,6 +222,13 @@ const server=http.createServer(async(req,res)=>{
        try{body=await page.evaluate(value=>window.fetchGuestHealth(value),m.challenge);}
        catch(e){console.error('Guest gateway',e.message);}
        if(process.connected&&!stopping)process.send({type:'http',challenge:m.challenge,body});
+     });
+     if(paired)process.on('message',async m=>{
+       if(stopping||m?.type!=='pair'||!['setup','accept','get','inspect'].includes(m.action))return;
+       try{
+         const value=await page.evaluate(({action,arg})=>window.guestPair[action](arg),m);
+         if(process.connected)process.send({type:'pair',key:m.key,value});
+       }catch(e){if(process.connected)process.send({type:'pair',key:m.key,error:e.message});}
      });
      let last=0;
      while(!stopping){

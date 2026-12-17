@@ -69,6 +69,9 @@ jobs:
           node ../genesis-ram/test-live.mjs
           node ../genesis-ram/test-guest-http.mjs
           node ../genesis-net/test-ip.mjs
+          node ../genesis-net/test-pair.mjs
+          gcc -pthread -Os -Wall -Wextra -Werror ../tests/linux-iso/test-pair.c -o "$RUNNER_TEMP/test-pair"
+          "$RUNNER_TEMP/test-pair"
           node ../genesis-ram/test-swap.mjs
           node ../genesis-ram/test-pressure-loss.mjs
           node ../genesis-ram/test-inflight.mjs
@@ -125,6 +128,9 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
+      - name: Fetch two HTML pages between live Linux guests over private WebRTC TCP
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
+        run: node cloud/test-pair.cjs
       - name: Verify 272 MiB on a 256 MiB Linux guest with WebRTC swap read loss and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk

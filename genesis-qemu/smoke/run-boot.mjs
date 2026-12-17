@@ -1,3 +1,4 @@
+import {pair} from '/genesis-net/pair.mjs';
 import {guestHTTP} from '/genesis-ram/guest-http.mjs';
 // Real compiled QEMU acceptance test: in-process or actual loopback providers.
 // This test does not prove physically distributed CPU/RAM.
@@ -256,6 +257,7 @@ try {
     const ready=readGuest().match(/^GENESIS_HTTP_READY port=8080 pid=(\d+)\r?$/m);
     if(!ready||Number(ready[1])<=1||!pinnedControl)throw Error('Guest HTTP gateway unavailable');
     window.fetchGuestHealth=guestHTTP(pinnedControl,Number(ready[1]),report.guestKernel);
+    if(params.get('pair')==='1')window.guestPair=pair(pinnedControl);
     report.bootId=crypto.randomUUID();
     let last=report.heartbeatCount,changed=performance.now();
     while(report.stage==='passed'){

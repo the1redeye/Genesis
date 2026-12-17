@@ -18,3 +18,4 @@ jobs:
           node-version: '22'
       - name: Verify the private packet filter and bandwidth budget
         run: node genesis-net/test-ip.mjs
+      - run: node genesis-net/test-pair.mjs

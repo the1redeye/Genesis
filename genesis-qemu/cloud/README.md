@@ -90,3 +90,23 @@ replayed replies and overlapping requests. This is a private point-to-point test
 on a single machine. There is no public forwarding or guest Ethernet NIC.
 The budget excludes transport overhead, retransmissions, RAM and disk
 traffic. It does not limit total device bandwidth.
+
+## Two-guest web test
+
+From genesis-qemu with the verified writable image and QEMU build installed,
+run `node cloud/test-pair.cjs`. This standalone lab starts two independent
+browser owners with separate Linux guests, disk providers and swap pools.
+Both must pass the existing recovery checks before pairing. A second TUN
+interface, gen1, connects the client at 10.78.0.2 to TCP port 8082 on the
+server at 10.78.0.1. Each guest runs its own TCP stack. Browser code checks
+the route and IPv4 headers, then relays packets over a reliable WebRTC
+channel with a 1,024 IP-byte/s pacing budget per sender and a 576-byte MTU.
+
+Two GET requests use distinct challenges. The client checks the HTTP status,
+content type, length and challenge. The test compares the HTML observed at
+both ends, the server tag and counters, byte totals and guest heartbeats.
+The harness exchanges SDP, test commands and observations. It never relays
+the TCP packets. Both VMs are discarded when the test completes.
+
+This is a fixed pair on one host. The dashboard and OpenStack adapter still
+manage a single slot. The private route has no DNS or Internet gateway.
