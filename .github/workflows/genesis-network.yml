@@ -20,6 +20,5 @@ jobs:
           curl -fsSL --retry 2 "$root/release/TinyCorePure64-16.2.iso" -o /tmp/tc.iso
           echo '774a47b91d1dc8a20fbd8b9b7570aaa3e770752a79f91220a6b85cc654e82ad6  /tmp/tc.iso' | sha256sum -c -
           7z e -so /tmp/tc.iso boot/corepure64.gz | gzip -dc | cpio -it 2>/dev/null | grep -E '/(tun|veth|e1000|dummy|virtio_net|slip|8139cp|virtio_pci|pcnet32)\.' || true
-          curl -fsSL "$root/release/src/kernel/" | grep -i 'config' || true
-          curl -fsSL "$root/tcz/net-6.12.11-tinycore64.tcz.list" | grep -E '/(tun|veth|dummy|slip)\.' || true
-          curl -fsSL "$root/tcz/net-6.12.11-tinycore64.tcz" -o /tmp/net.tcz && sha256sum /tmp/net.tcz || true
+          curl -fsSL "$root/release/src/kernel/config-6.12.11-tinycore64" | grep -E 'CONFIG_(TUN|PACKET|VETH|NET_NS|E1000|NET_FOU)='
+          7z e -so /tmp/tc.iso boot/corepure64.gz | gzip -dc | cpio -i --to-stdout 'lib/modules/*/kernel/drivers/net/veth.ko.gz' | gzip -dc | strings | grep -E '^depends=|^vermagic='
