@@ -86,6 +86,7 @@ int main(void){
     init_ram();
     test_swap();
     test_capacity();
+    publish_ram();
     unsigned sequence=0;int second_written=0;
     for(;;){
         get_block(fd,readback,FIRST_OFFSET);

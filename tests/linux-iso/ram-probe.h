@@ -21,7 +21,7 @@ static void fill_pages(unsigned round){
             seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
             p[i]=seed;
         }
-        p[0]=0x47525047U;p[1]=0x51bca327U;p[2]=n;p[3]=round;
+        p[0]=0x47525047U;p[1]=round==1?0x51bca326U:0x51bca327U;p[2]=n;p[3]=round;
         p[BLOCK/4-1]=0x92cd33e1U^n;
         if(n<RAM_PAGES)digests[n]=page_hash(p);
         else p[4]=0;
@@ -32,6 +32,20 @@ static void init_ram(void){
     void *mem=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     if(mem==MAP_FAILED||mlock(mem,size))fail("pin-ram");
     arena=mem;fill_pages(1);
+}
+// mlock keeps these pages resident but does not guarantee stable physical
+// addresses. Publish the discovery signature only on the current mappings
+// after pressure, so stale copies cannot be mistaken for live pages.
+static void publish_ram(void){
+    for(unsigned n=0;n<=RAM_PAGES;n++){
+        volatile uint32_t *p=arena+n*(BLOCK/4);
+        if(n<RAM_PAGES&&page_hash(p)!=digests[n])fail("ram-pressure-mismatch");
+        if(p[1]!=0x51bca326U||p[2]!=n||p[3]!=1)fail("ram-pressure-tag");
+        if(n==RAM_PAGES&&p[4]!=0)fail("ram-pressure-command");
+        p[1]=0x51bca327U;
+        if(n<RAM_PAGES)digests[n]=page_hash(p);
+    }
+    puts("GENESIS_PINNED_PRESSURE_VERIFIED pages=8");
     puts("GENESIS_RAM_READY pages=8");
 }
 static void poll_ram(void){

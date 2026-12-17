@@ -227,7 +227,11 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
-        if(writableMode&&!report.swap.passed){await swap.verify(debug);swap.verifyCapacity(debug);}
+        if(writableMode&&!report.swap.passed){
+          if(!debug.includes('GENESIS_PINNED_PRESSURE_VERIFIED pages=8'))throw Error('Missing pinned memory verification');
+          report.pinnedPressureVerified=true;
+          await swap.verify(debug);swap.verifyCapacity(debug);
+        }
         if(!writableMode||(await writableProbe.advance(debug,proof.heartbeats)&&await ramProbe(span.get(),debug,proof.heartbeats))){
           report.booted=true;report.stage='passed';break;
         }
