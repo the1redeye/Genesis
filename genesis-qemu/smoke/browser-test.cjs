@@ -7,9 +7,9 @@ const writableMode=process.argv.includes('--writable-disk');
 const linuxMode=process.argv.includes('--linux-iso')||writableMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
-let harness,durableHarness,voters;
+let harness,durableHarness,voters,ramPeers;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -59,12 +59,18 @@ const server=http.createServer(async(req,res)=>{
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
    if(writableMode){
      const {createDurableHarness}=await import('../../genesis-storage/qemu/provider-harness.mjs');
+     const {startRamPeers}=await import('../../genesis-ram/harness.mjs');
+     ramPeers=await startRamPeers('http://127.0.0.1:'+server.address().port);
      const {createVoters}=await import('../../genesis-control/voter-harness.mjs');
      voters=await createVoters('http://127.0.0.1:'+server.address().port);
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
    }
    browser=await chromium.launch({headless:true});
    page=await browser.newPage();
+   if(writableMode){
+     await page.exposeFunction('ramEndpoints',()=>ramPeers.configs);
+     await page.exposeFunction('loseRamPeers',indices=>ramPeers.kill(indices));
+   }
    page.on('console',m=>logs.push(m.type()+': '+m.text()));
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
@@ -99,6 +105,11 @@ const server=http.createServer(async(req,res)=>{
      if(socketMode){assert.equal(report.providerMode,'socket-processes');assert.equal(new Set(report.terminatedProviderPids).size,2);assert.ok(report.readProvidersAfterLoss.includes('provider-2'));}
    }
    if(writableMode){
+     const ram=report.ram;
+     assert.equal(ram.passed,true);assert.equal(ram.repaired,8);
+     assert.deepEqual(ram.guestChecks,[1,2]);assert.equal(new Set(ram.losses.flat()).size,4);
+     assert.ok(ram.endHeartbeat>=ram.startHeartbeat+2);
+     console.log('GENESIS_LINUX_RAM_RECOVERY_PASSED',JSON.stringify(ram));
      const w=report.writable;
      assert.equal(w.stage,'passed');assert.equal(w.firstWriteBytes,4096);assert.equal(w.firstReadBytesAfterLoss,4096);assert.equal(w.secondWriteBytes,4096);
      assert.equal(w.replicasBefore,3);assert.equal(w.replicasAfterLoss,1);assert.equal(w.replicasAfterRepair,3);
@@ -124,6 +135,6 @@ const server=http.createServer(async(req,res)=>{
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
-   await browser?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
+   await browser?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

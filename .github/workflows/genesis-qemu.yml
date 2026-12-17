@@ -4,6 +4,7 @@ on:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'
+      - 'genesis-ram/**'
       - "genesis-control/ballot*.mjs"
       - "genesis-control/quorum.mjs"
       - "genesis-control/disk-authority.mjs"
@@ -61,6 +62,7 @@ jobs:
           node smoke/test_boot_proof.mjs
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
+          node ../genesis-ram/test-live.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -112,7 +114,7 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
-      - name: Verify Linux disk writes with quorum after losing two voters and two data providers
+      - name: Verify Linux disk quorum and two rounds of live guest RAM eviction, provider loss and restoration
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: No persisted build artifacts

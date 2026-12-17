@@ -23,3 +23,29 @@ if disk_fragment not in contents:
     meson.write_text(contents+disk_fragment)
 shutil.copyfile(disk_source,root/'block/genesis-disk.c')
 print('Genesis ISO and writable disk sources installed:',root)
+
+# Supply the browser harness with the exact PC RAM span, never an arbitrary
+# heap search. Only the writable lab uses the span for paging.
+pc=root/'hw/i386/pc.c'
+source=pc.read_text()
+anchor='    memory_region_init_alias(ram_below_4g, NULL, "ram-below-4g", machine->ram,'
+if 'genesis-ram-span' not in source:
+    if source.count(anchor)!=1: raise SystemExit('Unexpected PC memory setup')
+    source=source.replace('void pc_memory_init(PCMachineState *pcms,',
+        '#ifdef __EMSCRIPTEN__\n#include <emscripten.h>\n#endif\nvoid pc_memory_init(PCMachineState *pcms,')
+    source=source.replace(anchor,'''#ifdef __EMSCRIPTEN__
+    if (machine->ram_size == 256 * MiB) {
+        EM_ASM({
+            if (typeof window === 'undefined') {
+                const msg = {};
+                msg.cmd = 'genesis-ram-span';
+                msg.base = $0 >>> 0;
+                msg.size = $1 >>> 0;
+                msg.buffer = HEAPU8.buffer;
+                globalThis.postMessage(msg);
+            }
+        }, memory_region_get_ram_ptr(machine->ram), (uint32_t)machine->ram_size);
+    }
+#endif
+'''+anchor)
+    pc.write_text(source)

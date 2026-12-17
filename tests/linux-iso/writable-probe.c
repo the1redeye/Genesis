@@ -63,6 +63,7 @@ static int open_test_disk(void){
     printf("GENESIS_DISK_DEVICE_OK major=%u minor=%u\n",maj,min);
     return fd;
 }
+#include "ram-probe.h"
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     struct utsname u;
@@ -80,6 +81,7 @@ int main(void){
     put_block(fd,first,FIRST_OFFSET);get_block(fd,readback,FIRST_OFFSET);
     if(memcmp(first,readback,BLOCK))fail("first-readback");
     puts("GENESIS_DISK_FIRST_WRITE_OK");
+    init_ram();
     unsigned sequence=0;int second_written=0;
     for(;;){
         get_block(fd,readback,FIRST_OFFSET);
@@ -92,6 +94,7 @@ int main(void){
             second_written=1;puts("GENESIS_DISK_SECOND_WRITE_OK");
         }
         if(second_written){get_block(fd,readback,SECOND_OFFSET);if(memcmp(second,readback,BLOCK))fail("second-data-corrupted");}
+        poll_ram();
         printf("GENESIS_LINUX_HEARTBEAT sequence=%u\n",sequence);
         sleep(1);
     }

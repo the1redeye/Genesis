@@ -18,7 +18,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -164,6 +164,11 @@ try {
   // Use MTTCG even though this first probe has exactly one guest vCPU.
   report.tcgThreadMode='multi';report.guestVcpus=1;
   report.stage='qemu-running';display();
+  if(linuxMode){
+    const {installSpan,liveProbe}=await import('/genesis-ram/live.mjs');
+    span=installSpan();
+    if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
+  }
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   if(writableProbe)restoreDiskBridge=writableProbe.install();
   mod=await createQEMU(options);
@@ -208,7 +213,7 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
-        if(!writableMode||await writableProbe.advance(debug,proof.heartbeats)){
+        if(!writableMode||(await writableProbe.advance(debug,proof.heartbeats)&&await ramProbe(span.get(),debug,proof.heartbeats))){
           report.booted=true;report.stage='passed';break;
         }
       }
@@ -220,4 +225,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();}
+finally{writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

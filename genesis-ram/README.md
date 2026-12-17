@@ -27,3 +27,23 @@ is still local. The pager needs its live owner and page table. Each peer
 caps immutable objects at 128, with no garbage collection or automatic
 membership. HTTP and test credentials are for loopback only. The proof
 does not measure production latency, physical-device loss or CPU failover.
+
+## Cooperative Linux page recovery in browser QEMU
+
+The writable boot test adds a second experiment beyond the standalone
+pager. The PC overlay announces the 256 MiB guest RAM span to the harness.
+Linux PID 1 pins eight anonymous data pages and one control page. The
+harness locates uniquely tagged pages within that span and waits for the
+writable storage test to pass. It stores five shards per page, clears the
+eight guest frames and waits for PID 1 to confirm every word is zero.
+Two actual RAM processes are killed before reconstruction. The guest
+checks each restored page against its own digest, writes a second set
+of values, and repeats after repair onto two spares. The second loss
+forces reads through both replacements. Acceptance requires two more
+continuous guest heartbeats after the second verification.
+
+Run node genesis-ram/test-live.mjs for the simulated control protocol.
+Only the full browser workflow exercises Linux. This is a trusted,
+cooperative test with a fixed working set. Clearing a frame retains
+its WASM allocation. There is no interception of arbitrary guest loads,
+transparent page fault handling, capacity expansion or host failover.
