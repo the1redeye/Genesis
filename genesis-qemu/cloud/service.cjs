@@ -1,4 +1,5 @@
 const http=require('node:http');
+const {compute}=require('../../genesis-openstack/compute.cjs');
 const {randomUUID,randomBytes}=require('node:crypto');
 const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
@@ -13,11 +14,11 @@ function controller(start=launch){
   let instance=null,worker=null,exited=Promise.resolve(),last=0;
   const view=()=>instance&&{...instance};
   function error(code,msg){throw Object.assign(Error(msg),{status:code});}
-  function create(spec){
+  function create(spec,name='genesis'){
     if(!spec||Object.keys(spec).length!==3||Object.entries(profile).some(([k,v])=>spec[k]!==v))
       error(422,'Only the tested Linux profile is available');
     if(worker)error(409,'The VM slot is occupied');
-    const record={id:randomUUID(),...profile,state:'BUILD',heartbeat:0,bootId:null};
+    const record={id:randomUUID(),name,created:new Date().toISOString(),...profile,state:'BUILD',heartbeat:0,bootId:null};
     const child=start();
     worker=child;instance=record;
     exited=new Promise(resolve=>{
@@ -63,7 +64,7 @@ async function listen(manager=controller()){
   const secret=randomBytes(32).toString('hex');
   const html=readFileSync(path.join(__dirname,'index.html'));
   const js=readFileSync(path.join(__dirname,'viewer.js'));
-  let origin;
+  let origin,handleCompute;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -76,6 +77,7 @@ async function listen(manager=controller()){
       if('http://'+req.headers.host!==origin||(req.headers.origin&&req.headers.origin!==origin))return send(403,{});
       if(req.method==='GET'&&req.url==='/')return send(200,html,'text/html; charset=utf-8');
       if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
+      if(/^\/v2\.1(?:\/|$)/.test(req.url))return await handleCompute(req,res);
       if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
       const route=req.url.match(/^\/v1\/instances(?:\/([a-f0-9-]{36}))?$/);
       if(!route)return send(404,{});
@@ -93,6 +95,7 @@ async function listen(manager=controller()){
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
   origin='http://127.0.0.1:'+server.address().port;
+  handleCompute=compute(manager,profile,origin,secret);
   return {origin,url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     async close(){server.close();server.closeAllConnections();await manager.stop();}};
 }

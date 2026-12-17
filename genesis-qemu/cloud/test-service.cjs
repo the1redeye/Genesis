@@ -12,6 +12,16 @@ const {controller,profile,listen}=require('./service.cjs');
   });
   const service=await listen(manager);
   try{
+    const {image,flavor}=require('../../genesis-openstack/compute.cjs');
+    const compute=service.origin+'/v2.1/servers';
+    const headers={'X-Auth-Token':service.url.split('#')[1]};
+    assert.equal((await fetch(compute)).status,401);
+    const create=fields=>fetch(compute,{method:'POST',headers,body:JSON.stringify({
+      server:{name:'local-test',imageRef:image.id,flavorRef:flavor.id,...fields}})});
+    for(const invalid of [{max_count:2},{imageRef:'unknown'},{flavorRef:'unknown'},
+      {networks:[{uuid:'other'}]},{block_device_mapping_v2:[{source_type:'volume'}]},
+      {user_data:'unsupported'}])assert.equal((await create(invalid)).status,400);
+    assert.equal(starts,0);
     const base=service.origin+'/v1/instances';
     const call=(method='GET',spec,id='')=>fetch(base+id,{method,headers:service.headers,body:JSON.stringify(spec)});
     assert.equal((await fetch(base)).status,401);
@@ -22,6 +32,10 @@ const {controller,profile,listen}=require('./service.cjs');
     assert.equal(starts,1);
     const vm=await (await call()).json();
     assert.equal(vm.state,'BUILD');
+    assert.equal((await create({})).status,409);
+    const shown=await (await fetch(compute+'/'+vm.id,{headers})).json();
+    assert.equal(shown.server.id,vm.id);
+    assert.equal(shown.server.status,'BUILD');
     assert.equal((await call('DELETE',undefined,'/'+'0'.repeat(36))).status,404);
     const report={stage:'passed',heartbeat:8,kernel:'fixture',bootId:'first',replicas:3,verifiedMiB:272};
     child.emit('message',report);
@@ -34,6 +48,12 @@ const {controller,profile,listen}=require('./service.cjs');
     assert.notEqual(second.id,vm.id);
     assert.equal((await call('DELETE',undefined,'/'+vm.id)).status,404);
     assert.equal((await call('DELETE',undefined,'/'+second.id)).status,200);
+    assert.equal(manager.get().state,'STOPPED');
+    assert.equal((await fetch(compute+'/'+second.id,{headers})).status,404);
+    assert.equal((await create({})).status,202);
+    const third=manager.get();
+    assert.equal(third.name,'local-test');
+    assert.equal((await fetch(compute+'/'+third.id,{headers,method:'DELETE'})).status,204);
     assert.equal(manager.get().state,'STOPPED');
     console.log('GENESIS_PROVISIONING_API_PASSED');
   }finally{await service.close();}

@@ -28,8 +28,8 @@ stops the service and its owner.
 
 Use the printed origin and send the link fragment as a bearer token.
 The service keeps only the current instance record. It accepts one fixed
-profile and rejects extra fields. It is a Genesis lab API without OpenStack
-integration.
+profile and rejects extra fields. The [OpenStackClient adapter](../../genesis-openstack/README.md) shares
+this instance slot and exposes a limited Compute API at /v2.1.
 
 | Request | Result |
 | --- | --- |

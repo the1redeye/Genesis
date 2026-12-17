@@ -4,6 +4,7 @@ on:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'
+      - 'genesis-openstack/**'
       - 'genesis-ram/**'
       - 'genesis-rtc/**'
       - "genesis-control/ballot*.mjs"
@@ -127,6 +128,14 @@ jobs:
       - name: Provision Linux, recover interrupted swap, reconnect viewers and stop the instance
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node cloud/test-linux.cjs
+      - name: Manage a second real Linux instance using OpenStackClient and the Genesis viewer
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/osc"
+          source "$RUNNER_TEMP/osc/bin/activate"
+          pip install -q python-openstackclient==7.4.0
+          openstack --version
+          node cloud/test-linux.cjs --openstack
       - name: No persisted build artifacts
         if: always()
         run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."
