@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis · Instances</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c1720;color:#f3f7f9;font:16px/1.55 system-ui}main{max-width:650px;margin:6vh auto;padding:20px}header{color:#72e6c6;font-weight:700;letter-spacing:.14em;font-size:.8rem}h1{letter-spacing:-.04em;font-size:2rem;margin:.5em 0}section{border:1px solid #34525f;background:#122633;padding:22px;border-radius:20px}strong{color:#78e7ca}p,dt,footer{color:#b2c6d0}dl{display:grid;grid-template-columns:auto 1fr;gap:12px;border-block:1px solid #34525f;padding:16px 0}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}button{border:0;border-radius:12px;width:100%;padding:15px;background:#78e7ca;color:#082229;font:inherit;font-weight:700}#stop{color:#ffd4c7;background:#503331}button:disabled{opacity:.5}footer{margin-top:20px;font-size:.9rem}#id{font:13px monospace;overflow-wrap:anywhere}
+</style>
+<main><header>GENESIS / LOCAL CLOUD LAB</header><h1>Linux instance</h1>
+<section><strong id="state" aria-live="polite">Connecting…</strong><p id="id"></p>
+<p>x86-64 · 1 vCPU · 256 MiB RAM<br>192 MiB volatile WebRTC swap</p>
+<dl><dt>Guest heartbeat</dt><dd id="beat">—</dd><dt>Linux kernel</dt><dd id="kernel">—</dd><dt>Boot replicas</dt><dd id="replicas">—</dd><dt>Verified workload</dt><dd id="work">—</dd></dl>
+<p id="note"></p><button id="create" disabled>Start instance</button><button id="stop" hidden>Stop and discard instance</button>
+</section><footer>Closing this page leaves the VM running while the local host stays online. Reopen the private link from the host to reconnect. Stopping discards the lab disk and memory.</footer></main>
+<script src="/viewer.js"></script></html>

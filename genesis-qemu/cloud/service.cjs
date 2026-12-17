@@ -1,0 +1,103 @@
+const http=require('node:http');
+const {randomUUID,randomBytes}=require('node:crypto');
+const {fork}=require('node:child_process');
+const {readFileSync}=require('node:fs');
+const path=require('node:path');
+const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
+function launch(){
+  return fork(path.join(__dirname,'../smoke/browser-test.cjs'),
+    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed'],
+    {stdio:['ignore','inherit','inherit','ipc']});
+}
+function controller(start=launch){
+  let instance=null,worker=null,exited=Promise.resolve(),last=0;
+  const view=()=>instance&&{...instance};
+  function error(code,msg){throw Object.assign(Error(msg),{status:code});}
+  function create(spec){
+    if(!spec||Object.keys(spec).length!==3||Object.entries(profile).some(([k,v])=>spec[k]!==v))
+      error(422,'Only the tested Linux profile is available');
+    if(worker)error(409,'The VM slot is occupied');
+    const record={id:randomUUID(),...profile,state:'BUILD',heartbeat:0,bootId:null};
+    const child=start();
+    worker=child;instance=record;
+    exited=new Promise(resolve=>{
+      child.once('close',()=>{
+        record.state=record.state==='STOPPING'?'STOPPED':'ERROR';
+        worker=null;resolve();
+      });
+    });
+    child.on('error',()=>{if(record.state!=='STOPPING')record.state='ERROR';});
+    child.on('message',m=>{
+      if(!['BUILD','ACTIVE'].includes(record.state))return;
+      if(m?.stage!=='passed'||!m.bootId||(record.bootId&&record.bootId!==m.bootId)||
+         !Number.isSafeInteger(m.heartbeat)||m.heartbeat<=record.heartbeat||
+         m.replicas!==3||m.verifiedMiB!==272||!m.kernel){
+        record.state='ERROR';child.send('stop');return;
+      }
+      last=Date.now();
+      Object.assign(record,{state:'ACTIVE',heartbeat:m.heartbeat,bootId:m.bootId,
+        kernel:m.kernel,replicas:m.replicas,verifiedMiB:m.verifiedMiB});
+    });
+    return view();
+  }
+  function get(id){
+    if(id&&id!==instance?.id)error(404,'Unknown instance');
+    const result=view();
+    if(result?.state==='ACTIVE'&&Date.now()-last>15000)result.state='STALE';
+    return result;
+  }
+  async function stop(id){
+    get(id);
+    if(worker&&instance.state!=='STOPPING'){
+      instance.state='STOPPING';
+      if(worker.connected)worker.send('stop');
+    }
+    const record=instance;
+    if(!worker&&record?.state==='ERROR')record.state='STOPPED';
+    await exited;
+    return record&&{...record};
+  }
+  return {get,create,stop};
+}
+async function listen(manager=controller()){
+  const secret=randomBytes(32).toString('hex');
+  const html=readFileSync(path.join(__dirname,'index.html'));
+  const js=readFileSync(path.join(__dirname,'viewer.js'));
+  let origin;
+  const server=http.createServer(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+    const send=(code,data,type='application/json')=>{
+      res.writeHead(code,{'Content-Type':type});
+      res.end(Buffer.isBuffer(data)?data:JSON.stringify(data));
+    };
+    try{
+      if('http://'+req.headers.host!==origin||(req.headers.origin&&req.headers.origin!==origin))return send(403,{});
+      if(req.method==='GET'&&req.url==='/')return send(200,html,'text/html; charset=utf-8');
+      if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
+      if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      const route=req.url.match(/^\/v1\/instances(?:\/([a-f0-9-]{36}))?$/);
+      if(!route)return send(404,{});
+      const id=route[1];
+      if(req.method==='GET')return send(200,manager.get(id));
+      if(req.method==='DELETE'&&id)return send(200,await manager.stop(id));
+      if(req.method==='POST'&&!id){
+        let raw='';
+        for await(const chunk of req){raw+=chunk;if(raw.length>1024)return send(413,{});}
+        let spec;try{spec=JSON.parse(raw);}catch{return send(400,{});}
+        return send(202,manager.create(spec));
+      }
+      send(405,{});
+    }catch(e){send(e.status||500,{error:e.status?e.message:'Service error'});}
+  });
+  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
+  origin='http://127.0.0.1:'+server.address().port;
+  return {origin,url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
+    async close(){server.close();server.closeAllConnections();await manager.stop();}};
+}
+module.exports={listen,controller,profile};
+if(require.main===module)listen().then(service=>{
+  console.log('Private Genesis management link',service.url);
+  process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());
+});

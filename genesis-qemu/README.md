@@ -1,5 +1,7 @@
 # Genesis V146 QEMU ISO protocol acceptance
 
+[Local Linux instance service and viewer](cloud/README.md)
+
 This build branch contains the candidate read-only Genesis ISO block driver for the pinned ktock/qemu-wasm 8.2.0 fork (0ef7b4e2814b231705d8371dd7997f5b72e70baf). The public upstream baseline has already passed an actual x86 BIOS/ISO boot (Actions run 49814647913). This workflow compiles the patched QEMU and attempts the guest boot via the Genesis ISO URI and WebAssembly worker mailbox, without copying the ISO into QEMU's filesystem.
 
 A separate local-ISO control attempts to boot the identical guest image on the patched binary (not a Genesis acceptance result). The Genesis tests explicitly select the read-only Genesis protocol underneath the raw format and record bounded C driver and terminal diagnostics.

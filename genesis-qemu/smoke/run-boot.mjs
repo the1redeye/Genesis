@@ -243,5 +243,19 @@ try {
   diagnostics();
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
+  // Managed instances retain all I/O bridges until the owner is stopped.
+  // Continue checking the guest's serial stream even with zero viewers.
+  if(params.get('managed')==='1'&&linuxMode){
+    report.bootId=crypto.randomUUID();
+    let last=report.heartbeatCount,changed=performance.now();
+    while(report.stage==='passed'){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      const proof=linuxProof(readGuest());
+      if(!proof.ready||proof.heartbeats<last||report.moduleExitCode!==undefined||report.mailboxFailures)
+        throw Error('Managed guest exited or lost its heartbeat sequence');
+      if(proof.heartbeats>last){last=proof.heartbeats;changed=performance.now();}
+      if(performance.now()-changed>60000)throw Error('Managed guest heartbeat stalled');
+    }
+  }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
 finally{swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

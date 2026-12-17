@@ -61,6 +61,7 @@ jobs:
           node overlay/test_socket_peers.cjs
           node smoke/test_socket_harness.cjs
           node smoke/test_boot_proof.mjs
+          node cloud/test-service.cjs
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
@@ -123,9 +124,9 @@ jobs:
       - name: Verify 272 MiB on a 256 MiB Linux guest with WebRTC swap read loss and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
-      - name: Recover a Linux swap write after two WebRTC providers disappear before acknowledgement
+      - name: Provision Linux, recover interrupted swap, reconnect viewers and stop the instance
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
-        run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk --loss-on-write
+        run: node cloud/test-linux.cjs
       - name: No persisted build artifacts
         if: always()
         run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."

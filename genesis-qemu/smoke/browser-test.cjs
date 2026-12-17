@@ -53,6 +53,17 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{
  let browser,page;
  const logs=[];
+ const managed=process.argv.includes('--managed');
+ let stopping=false;
+ function stop(){
+   stopping=true;
+   if(page&&!page.isClosed())page.close().catch(()=>{});
+ }
+ if(managed){
+   assert.ok(process.send&&linuxMode&&socketMode);
+   process.on('message',m=>{if(m==='stop')stop();});
+   process.once('disconnect',stop);
+ }
  const reportName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
  const logName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
@@ -83,6 +94,8 @@ const server=http.createServer(async(req,res)=>{
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
+   if(stopping)return;
+   if(managed)query.set('managed','1');
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
@@ -172,12 +185,30 @@ const server=http.createServer(async(req,res)=>{
      console.log('GENESIS_QEMU_LINUX_WRITABLE_DISK_PASSED');
    }
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
-   console.log(JSON.stringify(report,null,2));
+   if(managed){
+     assert.ok(report.bootId);
+     let last=0;
+     while(!stopping){
+       const sample=await page.evaluate(()=>{
+         const r=window.genesisBootReport;
+         return {bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
+           replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null};
+       });
+       assert.equal(sample.stage,'passed');
+       assert.equal(sample.bootId,report.bootId);
+       assert.ok(sample.heartbeat>=last);
+       if(sample.heartbeat>last&&process.connected)process.send(sample);
+       last=sample.heartbeat;
+       await new Promise(resolve=>setTimeout(resolve,300));
+     }
+   }else console.log(JSON.stringify(report,null,2));
  }catch(error){
+   if(stopping)return;
    let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}
    fs.writeFileSync(path.join(output,reportName),JSON.stringify({passed:false,error:String(error),state},null,2));
    console.error(error);console.error('GENESIS_BROWSER_STATE',JSON.stringify(state));process.exitCode=1;
  }finally{
+   if(managed&&process.connected)process.disconnect();
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
