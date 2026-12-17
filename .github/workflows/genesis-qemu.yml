@@ -63,6 +63,7 @@ jobs:
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
+          node ../genesis-ram/test-swap.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -114,7 +115,7 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
-      - name: Verify Linux disk quorum and two rounds of live guest RAM eviction, provider loss and restoration
+      - name: Verify Linux swap faults, disk quorum and live guest RAM recovery
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: No persisted build artifacts

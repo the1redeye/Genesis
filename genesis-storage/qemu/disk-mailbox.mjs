@@ -122,3 +122,36 @@ export async function createGenesisDiskMailbox({receipt,providers,authority=null
       for(const flag of pending.values())finish(flag,-1);}
   });
 }
+
+// Use the existing QEMU worker transport with an independent volatile backend.
+export function attachVolatileDevice(size,transfer){
+  if(!Number.isSafeInteger(size)||size<4096||size>64*1024*1024||size%4096)throw Error('Invalid volatile geometry');
+  const token=crypto.randomUUID().replaceAll('-','');
+  let tail=Promise.resolve(),closed=false,fenced=false;
+  function receive({buffer,op,length,offset}){
+    if(!(buffer instanceof SharedArrayBuffer)||buffer.byteLength<4)return;
+    const flag=new Int32Array(buffer,0,1);
+    function finish(code){
+      if(Atomics.compareExchange(flag,0,0,code)!==0)return false;
+      Atomics.notify(flag,0);return true;
+    }
+    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||buffer.byteLength!==4+length||
+       (op==='flush'?offset!==0||length!==0:
+       !['read','write'].includes(op)||offset<0||length<1||length>MAX_IO||offset>size-length)){
+      finish(-1);return;
+    }
+    const payload=op==='write'?new Uint8Array(buffer,4).slice():null;
+    tail=tail.then(async()=>{
+      if(closed||fenced||Atomics.load(flag,0)!==0){finish(-1);return;}
+      const result=await transfer(op,offset,length,payload);
+      if(closed)throw Error('Closed volatile device');
+      if(op==='read'){
+        if(!(result instanceof Uint8Array)||result.length!==length)throw Error('Short volatile read');
+        if(Atomics.load(flag,0)===0)new Uint8Array(buffer,4).set(result);
+      }
+      if(!finish(1)&&op==='write')fenced=true;
+    }).catch(()=>{fenced=true;finish(-1);});
+  }
+  sessions.set(token,receive);
+  return {uri:'genesis-disk://'+token+'/'+size,close(){closed=true;sessions.delete(token);}};
+}

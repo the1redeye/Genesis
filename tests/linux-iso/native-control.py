@@ -51,6 +51,10 @@ def main():
         with disk_path.open("wb") as disk:
             disk.truncate(1024*1024)
         argv += ["-drive", f"file={disk_path},format=raw,if=ide,index=0,media=disk,cache=none"]
+        swap_path = Path(disk_tmp.name)/"swap.raw"
+        with swap_path.open("wb") as swap:
+            swap.truncate(16*1024*1024)
+        argv += ["-drive", f"file={swap_path},format=raw,if=ide,index=1,media=disk,cache=none"]
     # In particular, no -kernel or -initrd bypass of the CD-ROM boot path.
     with debug.open("wb") as log:
         vm = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
@@ -82,7 +86,7 @@ def main():
                             disk.seek(131072)
                             if disk.read(4096) != second:
                                 raise RuntimeError("Native guest second payload differs")
-                            writable_done = True
+                            writable_done = bool(re.search(r"(?m)^GENESIS_SWAP_RECOVERED pages=8 faults=[1-9][0-9]*\r?$", data))
                 if writable_done and marker and len(beats) >= 3 and beats[-3:] == list(range(beats[-3], beats[-3]+3)):
                     if vm.poll() is not None:
                         raise RuntimeError("Guest exited before its live heartbeat was validated")

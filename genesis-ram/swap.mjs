@@ -1,0 +1,54 @@
+import {createPager,PAGE} from './pages.mjs';
+import {httpProvider} from '../genesis-storage/disk.mjs';
+const SIZE=16*1024*1024;
+const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+export function swapBackend(config,kill,report){
+  const peers=config.map(httpProvider);
+  const pager=createPager(peers.slice(0,5),SIZE/PAGE);
+  const written=new Map(),recovered=new Map();
+  const state=report.swap={writtenPages:0,restoredPages:0,lost:[],flushes:0};
+  function record(map,n,start,len){
+    const bytes=map.get(n)||new Uint8Array(PAGE);
+    bytes.fill(1,start,start+len);map.set(n,bytes);
+    return [...map.values()].filter(x=>x.every(Boolean)).length;
+  }
+  async function transfer(op,offset,length,payload){
+    try{
+      if(op==='flush'){state.flushes++;return;}
+      const output=op==='read'?new Uint8Array(length):null;
+      for(let pos=0;pos<length;){
+        const n=Math.floor((offset+pos)/PAGE),start=(offset+pos)%PAGE;
+        const len=Math.min(PAGE-start,length-pos);
+        if(op==='write'){
+          const page=len===PAGE?new Uint8Array(PAGE):await pager.read(n);
+          page.set(payload.subarray(pos,pos+len),start);
+          await pager.write(n,page);
+          if(n)state.writtenPages=record(written,n,start,len);
+        }else{
+          if(n&&written.has(n)&&!state.lost.length){
+            check(state.writtenPages===8,'Early page-in before full eviction');
+            const killed=await kill([0,1]);
+            check(killed.length===2&&killed.every((pid,i)=>pid===config[i].pid),'Invalid swap process loss');
+            state.lost=killed;
+          }
+          const page=await pager.read(n);
+          output.set(page.subarray(start,start+len),pos);
+          if(n&&written.has(n)&&state.lost.length)state.restoredPages=record(recovered,n,start,len);
+        }
+        pos+=len;
+      }
+      return output;
+    }catch(e){state.error=String(e);throw e;}
+  }
+  async function verify(serial){
+    const markers=serial.split(/\r?\n/).slice(0,-1).filter(l=>l.startsWith('GENESIS_SWAP_'));
+    const match=markers[2]?.match(/^GENESIS_SWAP_RECOVERED pages=8 faults=([1-9][0-9]*)$/);
+    check(markers.length===3&&markers[0]==='GENESIS_SWAP_ACTIVE'&&markers[1]==='GENESIS_SWAP_NONRESIDENT pages=8'&&match,'Missing Linux swap proof');
+    check(!state.error&&state.writtenPages===8&&state.restoredPages===8&&state.lost.length===2,'Incomplete remote swap recovery');
+    state.majorFaults=Number(match[1]);
+    state.repairedSlots=await pager.repair([peers[5],peers[6],...peers.slice(2,5)]);
+    check(state.repairedSlots===9,'Expected swap header and eight pages');
+    state.passed=true;
+  }
+  return {size:SIZE,transfer,verify};
+}

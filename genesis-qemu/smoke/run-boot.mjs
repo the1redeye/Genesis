@@ -18,7 +18,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -134,6 +134,10 @@ try {
     const {prepareWritableProbe}=await import('/storage/qemu/writable-acceptance.mjs');
     writableProbe=await prepareWritableProbe();
     report.writable=writableProbe.report;
+    const {attachVolatileDevice}=await import('/storage/qemu/disk-mailbox.mjs');
+    const {swapBackend}=await import('/genesis-ram/swap.mjs');
+    swap=swapBackend(await window.swapEndpoints(),window.loseSwapPeers,report);
+    swapDevice=attachVolatileDevice(swap.size,swap.transfer);
   }
   // BIOS files only are copied to QEMU's virtual FS. The ISO itself is never
   // inserted into that FS; QEMU can obtain it only through genesis-iso:.
@@ -151,7 +155,8 @@ try {
        ...(!linuxMode?['-debugcon','file:/genesis-debug.log','-global','isa-debugcon.iobase=0xe9']:[]),
        '-drive',localMode?'file=/'+fixtureName+',format=raw,if=ide,index=2,media=cdrom,readonly=on':
          'file.driver=genesis-iso,file.filename='+session.uri+',format=raw,if=ide,index=2,media=cdrom,readonly=on',
-       ...(writableMode?['-drive','file.driver=genesis-disk,file.filename='+writableProbe.uri+',format=raw,if=ide,index=0,media=disk,cache=writeback']:[])],
+       ...(writableMode?['-drive','file.driver=genesis-disk,file.filename='+writableProbe.uri+',format=raw,if=ide,index=0,media=disk,cache=writeback',
+         '-drive','file.driver=genesis-disk,file.filename='+swapDevice.uri+',format=raw,if=ide,index=1,media=disk,cache=writeback']:[])],
     locateFile:(name)=>'/qemu/'+name,
     mainScriptUrlOrBlob:location.origin+'/qemu/out.js',
     preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);}],
@@ -213,6 +218,7 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
+        if(writableMode&&!report.swap.passed)await swap.verify(debug);
         if(!writableMode||(await writableProbe.advance(debug,proof.heartbeats)&&await ramProbe(span.get(),debug,proof.heartbeats))){
           report.booted=true;report.stage='passed';break;
         }
@@ -225,4 +231,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}
+finally{swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

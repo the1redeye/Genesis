@@ -47,3 +47,26 @@ Only the full browser workflow exercises Linux. This is a trusted,
 cooperative test with a fixed working set. Clearing a frame retains
 its WASM allocation. There is no interception of arbitrary guest loads,
 transparent page fault handling, capacity expansion or host failover.
+
+## Linux anonymous memory and swap
+
+The writable fixture also has a separate 16 MiB blank virtual device on
+IDE index 1. Native QEMU uses a disposable raw device for the control.
+Browser QEMU serves this device from a separate group of volatile RAM
+peers using the existing block transport. Linux creates the swap header
+and assigns slots. The lab requests eviction of eight anonymous pages
+with MADV_PAGEOUT and requires mincore to report all eight nonresident.
+The workload reads ordinary pointers and checks all eight digests. Linux
+must record a major fault. Read-ahead can satisfy multiple pages per fault.
+
+Before serving the first read of a written swap data slot, the backend
+kills two of five providers. The browser requires full byte coverage of
+eight slots after loss and repairs the header and all data onto two spares.
+Run node genesis-ram/test-swap.mjs for the transport regression with
+synthetic serial markers. Full acceptance requires actual Linux output.
+
+This provides application-transparent page-in through a configured guest
+swap device. The test explicitly induces eviction. QEMU still allocates
+its base RAM locally, and the volatile page table needs its original owner.
+This small test backend has no slot reclamation or long-running capacity
+guarantee. A failed or ambiguous write fences the device.
