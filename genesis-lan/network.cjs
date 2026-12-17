@@ -7,6 +7,7 @@ const {chromium}=require('playwright');
 async function launch(){
   const browser=await chromium.launch({args:['--disable-features=WebRtcHideLocalIpsWithMdns']});
   const page=await browser.newPage({ignoreHTTPSErrors:true});
+  page.on('requestfailed',req=>console.error('Browser request failure',req.failure()?.errorText));
   return {browser,page};
 }
 async function provider(){
@@ -61,7 +62,7 @@ async function run(){
     const seen=new Set();
     server.on('request',(req,res)=>{
       const k=[req.socket.remoteAddress,req.url.split('?')[0],res.statusCode].join(' ');
-      if(!seen.has(k)){seen.add(k);console.log('Lab request',k);}
+      if(req.url==='/signal'&&!seen.has(k)){seen.add(k);console.log('Lab request',k);}
     });
     await new Promise((ok,fail)=>{server.on('error',fail);server.listen(18443,'10.203.91.1',ok);});
     ({browser,page}=await launch());

@@ -37,7 +37,7 @@ export function lab({key,cert,origin,count=1}){
       const write=host?'offer':'answer',read=host?'answer':'offer';
       if(description){
         if(description.type!==write||typeof description.sdp!=='string'||!description.sdp.startsWith('v=0'))return end(400);
-        if(m[write]||(!host&&!m.offer))return end(409);
+        if((m[write]&&m[write].sdp!==description.sdp)||(!host&&!m.offer))return end(409);
         m[write]={type:write,sdp:description.sdp};
       }
       res.setHeader('Content-Type','application/json');

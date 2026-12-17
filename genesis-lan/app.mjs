@@ -12,11 +12,20 @@ function status(message,percent){
 }
 async function signal(index,description){
   const until=Date.now()+180000;
+  let failures=0;
   do{
-    const response=await fetch('/signal',{method:'POST',headers:{Authorization:'Bearer '+match[3]},
+    let result;
+    try{
+      const response=await fetch('/signal',{method:'POST',headers:{Authorization:'Bearer '+match[3]},
       body:JSON.stringify({index,description}),signal:AbortSignal.timeout(10000)});
     require(response.ok,'Signalling failed ('+response.status+'). Restart the lab for fresh links.');
-    const result=await response.json();
+      result=await response.json();
+      failures=0;
+    }catch(error){
+      if(!(error instanceof TypeError||error.name==='TimeoutError')||++failures>3)throw error;
+      await sleep(300*failures);
+      continue;
+    }
     if(result.description){position=result.index;total=result.count;return result.description;}
     description=undefined;
     await sleep(500);

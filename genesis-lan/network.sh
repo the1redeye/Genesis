@@ -27,4 +27,6 @@ for i in {1..7}; do
   # Provide an on-link candidate for Chromium without a gateway.
   sudo ip -n "$ns" route add default dev eth0
 done
+# Let link-local address configuration settle before starting WebRTC.
+sleep 4
 node network.cjs
