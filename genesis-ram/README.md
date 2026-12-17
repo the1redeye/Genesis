@@ -112,10 +112,17 @@ test with a concurrent workload rewrite between reads and another process
 loss after repair. The browser test uses predetermined membership and
 fault injection. There is no general failure detector or multi-host test.
 
-A separate browser boot with `--loss-on-write` terminates two providers
-just before a batch write after at least 12,288 slots have been stored.
-The test requires additional distinct slots to be written on the new
-placement, guest reads from the surviving shards of earlier slots, and
-verification of the complete workload. Injection is between operations,
-before sending the triggered batch. Mid-request network failure and
-ambiguous partial commits are outside this proof.
+In the Linux boot with `--loss-on-write`, two WebRTC providers store a
+batch after at least 12,288 occupied slots. The harness closes both
+contexts before they can return the bytes. The writer learns the missing
+positions from the failed requests. It checks the remaining three
+readbacks, confirms both sessions are unreachable, and sends the original
+shards to independent spares. It verifies a separate read through both
+spares and one survivor against the proposed page hashes before publishing
+the update. Old versions of overwritten slots are omitted from repair.
+
+This is a single-owner, serialized, volatile swap device. An unverified
+write fences the device. The test covers one loss event during the
+capacity phase. It does not recover the owner, resolve simultaneous writers
+or survive restart. Node tests cover every single and double loss position,
+corrupt replacement data, a missing spare and insufficient acknowledgements.

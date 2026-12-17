@@ -70,7 +70,7 @@ const server=http.createServer(async(req,res)=>{
    page=await browser.newPage();
    if(writableMode){
      const {installPool}=await import('../../genesis-rtc/harness.mjs');
-     swapHarness=await installPool(browser,page,'http://127.0.0.1:'+server.address().port,'swapRtc');
+     swapHarness=await installPool(browser,page,'http://127.0.0.1:'+server.address().port,'swapRtc',writeLoss?12288:0);
      if(writeLoss){
        rtcHarness=await installPool(browser,page,'http://127.0.0.1:'+server.address().port);
      }else{
@@ -115,7 +115,7 @@ const server=http.createServer(async(req,res)=>{
      const cap=report.capacity;
      assert.ok(cap.passed&&cap.verifiedMiB>cap.assignedMiB&&cap.majorFaults>0);
      assert.ok(cap.readSlots>=4096&&cap.writtenSlots>=4096);
-     assert.equal(cap.trigger,writeLoss?'write':'read');
+     assert.equal(cap.trigger,writeLoss?'inflight':'read');
      if(writeLoss){
        assert.ok(cap.slotsAtLoss>=12288&&cap.writesAfterLoss>0&&cap.readsAfterLoss>0);
        assert.ok(cap.writtenSlots>cap.slotsAtLoss);
@@ -127,6 +127,13 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(report.swap.finalRepairedSlots,9);
      const sessions=report.swap.rtc;
      await swapHarness.verify(sessions);
+     if(writeLoss){
+       const proof=cap.recoveredWrite;
+       assert.equal(proof.originalAcks,3);assert.equal(proof.replacementAcks,2);
+       assert.equal(proof.verifiedPages,proof.count);
+       assert.ok(swapHarness.interrupted.every(x=>x.previous===cap.slotsAtLoss&&x.count===proof.count));
+       console.log('GENESIS_LINUX_INFLIGHT_WRITE_PASSED',JSON.stringify({proof,interrupted:swapHarness.interrupted}));
+     }
      assert.deepEqual([...report.swap.lost,...cap.lost],sessions.slice(0,4).map(s=>s.id));
      assert.deepEqual(cap.spares,sessions.slice(7).map(s=>s.id));
      for(const s of sessions.slice(2,7))assert.ok(s.slotWrites>=cap.slotsAtLoss);

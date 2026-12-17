@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 // Playwright is the trusted signalling and failure-injection harness.
 // The owner receives no provider memory through a browser binding.
-export async function installPool(browser,owner,origin,prefix='rtc'){
+export async function installPool(browser,owner,origin,prefix='rtc',interruptAt=0){
   const size=prefix==='swapRtc'?9:7;
   const members=[],plan=[[0,1],[2,3],[4]];
+  const interrupted=[];
   const close=async()=>Promise.allSettled(members.map(m=>m.context.close()));
   try{
     for(let i=0;i<size;i++){
@@ -12,6 +13,31 @@ export async function installPool(browser,owner,origin,prefix='rtc'){
       const m={id:randomUUID(),context};members.push(m);
       m.page=await context.newPage();
       await m.page.goto(origin+'/genesis-rtc/peer.html');
+      if(interruptAt&&[2,3].includes(i)){
+        await m.page.exposeFunction('storedWithoutReply',async evidence=>{
+          interrupted.push({id:m.id,...evidence});
+          if(interrupted.length===2){
+            await Promise.all([2,3].map(j=>members[j].context.close()));
+          }
+        });
+        await m.page.evaluate(threshold=>{
+          let previous=0;
+          const send=RTCDataChannel.prototype.send;
+          RTCDataChannel.prototype.send=function(data){
+            if(data[4]===4){
+              const slots=window.provider.stats.slots;
+              if(previous>=threshold){
+                // Shards are already in the provider map. Terminate the
+                // browser contexts before either readback reaches the owner.
+                window.storedWithoutReply({previous,slots,count:(data.length-5)/1366});
+                return;
+              }
+              previous=slots;
+            }
+            return send.call(this,data);
+          };
+        },interruptAt);
+      }
     }
     assert.equal(new Set([owner.context(),...members.map(m=>m.context)]).size,size+1);
     await owner.exposeFunction(prefix+'Ids',()=>members.map(m=>m.id));
@@ -30,8 +56,14 @@ export async function installPool(browser,owner,origin,prefix='rtc'){
         await m.context.close();assert.ok(m.page.isClosed());return m.id;
       }));
     });
-    return {close,async verify(stats,losses=4){
+    return {close,interrupted,async verify(stats,losses=4){
       assert.equal(stats.length,size);
+      if(interruptAt){
+        assert.equal(plan.length,2);
+        assert.equal(interrupted.length,2);
+        assert.deepEqual(interrupted.map(x=>x.id).sort(),members.slice(2,4).map(m=>m.id).sort());
+        assert.ok(interrupted.every(x=>x.previous>=interruptAt&&x.count>0&&x.count===interrupted[0].count));
+      }
       for(const [i,m] of members.entries()){
         assert.equal(m.id,stats[i].id);assert.ok(m.used);
         assert.equal(m.page.isClosed(),i<losses);

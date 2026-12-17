@@ -138,7 +138,7 @@ try {
     const {swapBackend}=await import('/genesis-ram/swap.mjs');
     const {connectPool}=await import('/genesis-rtc/transport.mjs');
     swapPool=await connectPool(await window.swapRtcIds(),window.swapRtcSignal,window.swapRtcDrop);
-    swap=swapBackend(swapPool.peers,swapPool.kill,report,params.get('loss')==='write'?'write':'read');
+    swap=swapBackend(swapPool.peers,swapPool.kill,report,params.get('loss')==='write'?'inflight':'read');
     report.swap.rtc=swapPool.stats;
     swapDevice=attachVolatileDevice(swap.size,swap.transfer);
   }

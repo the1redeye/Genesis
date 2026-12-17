@@ -6,7 +6,7 @@ const check=(ok,msg)=>{if(!ok)throw Error(msg);};
 export function swapBackend(config,kill,report,trigger="read"){
   const peers=config.map(p=>p.sessionId?p:httpProvider(p));
   const pager=createPager(peers.slice(0,5),SIZE/PAGE);
-  const lossTest=config.length===9?{trigger,threshold:trigger==="write"?12288:4096,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
+  const lossTest=config.length===9?{trigger,threshold:trigger==="read"?4096:12288,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
   const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report,lossTest);
   const written=new Map(),recovered=new Map();
   const state=report.swap={writtenPages:0,restoredPages:0,lost:[],flushes:0};
@@ -72,7 +72,8 @@ export function swapBackend(config,kill,report,trigger="read"){
       // Called after the guest has finished the pressure test and released
       // the allocation. Repair the separate immutable swap header too.
       await capacity.finishRepair();
-      state.finalRepairedSlots=await pager.repair([peers[5],peers[6],peers[7],peers[8],peers[4]]);
+      const targets=capacity.active().map(p=>peers[config.indexOf(p)]);
+      state.finalRepairedSlots=await pager.repair(targets);
       check(state.finalRepairedSlots===9,'Swap header repair failed');
     }
     state.passed=true;

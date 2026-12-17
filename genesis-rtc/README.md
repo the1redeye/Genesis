@@ -27,7 +27,10 @@ Both Linux boots use a separate pool of nine WebRTC sessions for the
 entire 192 MiB swap device. After the initial eight-page eviction and
 repair, mutable slots carry the 272 MiB workload's swap traffic. Each
 channel handles up to 16 shards per batch with a readback on writes.
-The second pair of sessions closes just before a selected read or write.
+The second pair of sessions closes before a selected read in one boot.
+In the other boot, both sessions disappear after storing a write but
+before replying. The browser preflight also interrupts an overwrite and
+checks that the newest version survives repair.
 The owner checks reconstructed page hashes and reads repaired slots
 through both replacements. The harness compares per-session counters.
 The standalone swap check uses synthetic guest markers and 4,096 slots.

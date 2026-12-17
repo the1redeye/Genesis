@@ -66,6 +66,7 @@ jobs:
           node ../genesis-ram/test-live.mjs
           node ../genesis-ram/test-swap.mjs
           node ../genesis-ram/test-pressure-loss.mjs
+          node ../genesis-ram/test-inflight.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -122,7 +123,7 @@ jobs:
       - name: Verify 272 MiB on a 256 MiB Linux guest with WebRTC swap read loss and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
-      - name: Verify active swap write loss and live Linux RAM recovery over WebRTC
+      - name: Recover a Linux swap write after two WebRTC providers disappear before acknowledgement
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk --loss-on-write
       - name: No persisted build artifacts

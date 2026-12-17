@@ -36,30 +36,46 @@ const server=http.createServer((req,res)=>{
     assert.equal(unexpected,0);assert.equal(result.proof.verifiedScans,2);
     console.log('GENESIS_RTC_RAM_PASSED',JSON.stringify(result));
     await pool.close();
-    pool=await installPool(browser,owner,origin,'swapRtc');
-    const swap=await owner.evaluate(async()=>{
-      const {connectPool}=await import('./transport.mjs');
-      const {swapBackend}=await import('/genesis-ram/swap.mjs');
-      const pool=await connectPool(await swapRtcIds(),swapRtcSignal,swapRtcDrop);
-      const report={},backend=swapBackend(pool.peers,pool.kill,report);
-      const random=n=>crypto.getRandomValues(new Uint8Array(n));
-      const write=(n,b)=>backend.transfer('write',4096*n,b.length,b);
-      async function verify(n,b){
-        const data=await backend.transfer('read',4096*n,b.length);
-        if(!data.every((x,i)=>x===b[i]))throw Error('Swap byte mismatch');
+    for(const interrupt of [false,true]){
+      const client=await browser.newPage();
+      pool=await installPool(browser,client,origin,'swapRtc',interrupt?4096:0);
+      await client.goto(origin+'/genesis-rtc/peer.html');
+      const swap=await client.evaluate(async interrupt=>{
+        const {connectPool}=await import('./transport.mjs');
+        const {swapBackend}=await import('/genesis-ram/swap.mjs');
+        const pool=await connectPool(await swapRtcIds(),swapRtcSignal,swapRtcDrop);
+        const report={},backend=swapBackend(pool.peers,pool.kill,report,interrupt?'inflight':'read');
+        const random=n=>crypto.getRandomValues(new Uint8Array(n));
+        const write=(n,b)=>backend.transfer('write',4096*n,b.length,b);
+        async function verify(n,b){
+          const data=await backend.transfer('read',4096*n,b.length);
+          if(!data.every((x,i)=>x===b[i]))throw Error('Swap byte mismatch');
+        }
+        const small=random(32768);
+        await write(0,random(4096));await write(1,small);await verify(1,small);
+        const batches=Array.from({length:256},()=>random(65536));
+        for(const [i,data] of batches.entries())await write(1+i*16,data);
+        if(interrupt){
+          batches[0]=random(65536);
+          await write(1,batches[0]);
+          const extra=random(65536);
+          await write(4097,extra);await verify(4097,extra);
+        }
+        for(const [i,data] of batches.entries())await verify(1+i*16,data);
+        // Synthetic markers only for this browser transport regression.
+        await backend.verify('GENESIS_SWAP_ACTIVE\nGENESIS_SWAP_NONRESIDENT pages=8\nGENESIS_SWAP_RECOVERED pages=8 faults=1\n');
+        pool.close();return {stats:pool.stats,capacity:report.capacity};
+      },interrupt);
+      await pool.verify(swap.stats);
+      assert.equal(swap.capacity.verifiedWithSpares,interrupt?4080:4096);
+      if(interrupt){
+        assert.equal(swap.capacity.replacedByWrite,16);
+        assert.equal(swap.capacity.recoveredWrite.verifiedPages,16);
+        assert.equal(swap.capacity.recoveredWrite.originalAcks,3);
       }
-      const small=random(32768);
-      await write(0,random(4096));await write(1,small);await verify(1,small);
-      const batches=Array.from({length:256},()=>random(65536));
-      for(const [i,data] of batches.entries())await write(1+i*16,data);
-      for(const [i,data] of batches.entries())await verify(1+i*16,data);
-      // Synthetic markers only for this browser transport regression.
-      await backend.verify('GENESIS_SWAP_ACTIVE\nGENESIS_SWAP_NONRESIDENT pages=8\nGENESIS_SWAP_RECOVERED pages=8 faults=1\n');
-      pool.close();return {stats:pool.stats,capacity:report.capacity};
-    });
-    await pool.verify(swap.stats);
-    assert.equal(swap.capacity.verifiedWithSpares,4096);
-    assert.equal(unexpected,0);
-    console.log('GENESIS_RTC_SWAP_PREFLIGHT_PASSED',JSON.stringify(swap.capacity));
+      assert.equal(unexpected,0);
+      console.log('GENESIS_RTC_SWAP_PREFLIGHT_PASSED',JSON.stringify(swap.capacity));
+      await pool.close();await client.close();
+    }
   }finally{await pool?.close();await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

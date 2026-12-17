@@ -24,17 +24,25 @@ export function capacityStore(peers,report,lossTest=null){
   const state=report.capacity={writtenSlots:0,readSlots:0,puts:0,gets:0};
   // The mailbox serializes all requests. Keep the shard positions of
   // survivors fixed while the two missing positions are rebuilt.
-  const survivors=[0,1,4],replacements=[2,3],all=[0,1,2,3,4];
+  const all=[0,1,2,3,4];
+  let survivors=[0,1,4],replacements=[2,3],fenced=false;
+  const witnesses=()=>[...replacements,...survivors.slice(replacements.length-3)];
   const pending=new Set(),degraded=new Set();
   let queue=[],cursor=0;
   Object.assign(state,{lost:[],repaired:0,replacedByWrite:0,degradedReads:0,
     verifiedWithSpares:0,readsAfterLoss:0,writesAfterLoss:0});
-  async function inject(){
+  async function inject(failed){
     const next=lossTest.spares;
     require(next.length===2&&new Set([...peers,...next].map(identity)).size===7,'Need independent replacement providers');
-    const lost=await lossTest.kill();
-    require(lost.length===2&&lost.every((pid,i)=>pid===identity(peers[replacements[i]])),'Wrong capacity providers lost');
-    state.lost=lost;state.spares=next.map(identity);
+    if(failed){
+      replacements=failed;
+      survivors=all.filter(i=>!failed.includes(i));
+      // Do not treat a rejection from a still-responsive peer as a loss.
+      await Promise.all(failed.map(i=>peers[i].disconnected()));
+    }
+    const lost=failed?failed.map(i=>identity(peers[i])):await lossTest.kill();
+    require(lost.length===replacements.length&&lost.every((pid,i)=>pid===identity(peers[replacements[i]])),'Wrong capacity providers lost');
+    state.lost=lost;state.spares=next.slice(0,lost.length).map(identity);
     state.slotsAtLoss=hashes.size;state.readsAtLoss=state.gets;
     state.writesAtLoss=state.puts;state.trigger=lossTest.trigger||'read';
     queue=[...hashes.keys()].sort((a,b)=>a-b);
@@ -43,6 +51,11 @@ export function capacityStore(peers,report,lossTest=null){
     replacements.forEach((j,i)=>{peers[j]=next[i];});
   }
   async function write(first,bytes){
+    require(!fenced,'Capacity store fenced');
+    try{await commit(first,bytes);}
+    catch(error){fenced=true;state.fenced=true;throw error;}
+  }
+  async function commit(first,bytes){
     const count=bytes.length/PAGE;
     require(Number.isInteger(count)&&count>0&&count<=16,'Invalid batch');
     if(lossTest?.trigger==='write'&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
@@ -52,7 +65,19 @@ export function capacityStore(peers,report,lossTest=null){
       encode(page).forEach((s,j)=>groups[j].set(s,i*WIDTH));
       sums.push(sha256(page));
     }
-    const [digests]=await Promise.all([Promise.all(sums),...peers.map((p,j)=>request(p,first,count,groups[j]))]);
+    const [digests,acks]=await Promise.all([Promise.all(sums),
+      Promise.allSettled(peers.map((p,j)=>request(p,first,count,groups[j])))]);
+    const failed=all.filter(j=>acks[j].status==='rejected');
+    if(failed.length){
+      if(lossTest?.trigger!=='inflight'||state.lost.length||failed.length>2)throw acks[failed[0]].reason;
+      // The original shard buffers stay private to this serialized write.
+      // Never fetch a partly overwritten batch to determine its version.
+      await inject(failed);
+      await Promise.all(failed.map(j=>request(peers[j],first,count,groups[j])));
+      await reconstruct(first,count,witnesses(),digests);
+      state.recoveredWrite={first,count,originalAcks:5-failed.length,
+        replacementAcks:failed.length,verifiedPages:count};
+    }
     digests.forEach((h,i)=>hashes.set(first+i,h));
     if(state.lost.length){
       state.writesAfterLoss++;
@@ -60,7 +85,7 @@ export function capacityStore(peers,report,lossTest=null){
     }
     state.writtenSlots=hashes.size;state.puts++;
   }
-  async function reconstruct(first,count,indices){
+  async function reconstruct(first,count,indices,expected){
     const replies=await Promise.allSettled(indices.map(j=>request(peers[j],first,count)));
     const valid=replies.flatMap((r,index)=>r.status==='fulfilled'?[{index:indices[index],data:r.value}]:[]);
     require(valid.length>=3,'Missing RAM batch quorum');
@@ -69,7 +94,7 @@ export function capacityStore(peers,report,lossTest=null){
       const parts=valid.map(({index,data})=>({index,data:data.subarray(i*WIDTH,(i+1)*WIDTH)}));
       for(let a=0;a<parts.length-2;a++)for(let b=a+1;b<parts.length-1;b++)for(let c=b+1;c<parts.length;c++){
         const page=decode([parts[a],parts[b],parts[c]]);
-        if(await sha256(page)===hashes.get(first+i)){
+        if(await sha256(page)===(expected?expected[i]:hashes.get(first+i))){
           output.set(page,i*PAGE);return;
         }
       }
@@ -91,13 +116,14 @@ export function capacityStore(peers,report,lossTest=null){
     }
     await Promise.all(replacements.map((j,k)=>request(peers[j],first,count,groups[k])));
     // Force a separate read using both new shards and only one survivor.
-    await reconstruct(first,count,[2,3,4]);
+    await reconstruct(first,count,witnesses());
     state.verifiedWithSpares+=count;
     for(let i=0;i<count;i++)pending.delete(first+i);
     state.repaired+=count;
   }
   async function read(first,count){
-    if(lossTest&&lossTest.trigger!=='write'&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
+    require(!fenced,'Capacity store fenced');
+    if(lossTest&&(lossTest.trigger??'read')==='read'&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
     const missing=Array.from({length:count},(_,i)=>first+i).filter(n=>pending.has(n));
     const output=await reconstruct(first,count,missing.length?survivors:all);
     for(let i=0;i<count;i++)reads.add(first+i);
@@ -115,7 +141,7 @@ export function capacityStore(peers,report,lossTest=null){
     return output;
   }
   async function finishRepair(){
-    require(state.lost.length===2&&degraded.size>=lossTest.minimum,'Missing degraded guest reads');
+    require(!fenced&&state.lost.length===replacements.length&&degraded.size>=lossTest.minimum,'Missing degraded guest reads');
     state.repairedDuringIO=state.repaired;
     while(pending.size)await rebuild();
     require(state.repaired>0&&state.repaired+state.replacedByWrite===state.slotsAtLoss&&
@@ -130,10 +156,11 @@ export function capacityStore(peers,report,lossTest=null){
     require(lines.length===3&&start&&peak&&done,'Incomplete pressure evidence');
     require(+start[1]>0&&+start[1]<=256*MiB&&+peak[1]>=16*MiB&&+peak[1]<=+start[2],'Insufficient swap usage');
     require(hashes.size>=4096&&reads.size>=4096,'Insufficient distinct capacity slots');
-    if(lossTest?.trigger==='write')require(state.writesAfterLoss>0&&state.writtenSlots>state.slotsAtLoss,'Missing pressure writes after loss');
+    if(lossTest?.trigger==='inflight')require(state.recoveredWrite&&state.writesAfterLoss>1,'No progress after interrupted write');
+    if(['inflight','write'].includes(lossTest?.trigger))require(state.writesAfterLoss>0&&state.writtenSlots>state.slotsAtLoss,'Missing pressure writes after loss');
     if(lossTest)require(state.redundancyRestored&&state.repairedDuringIO>0,'No live capacity repair');
     Object.assign(state,{usableBytes:+start[1],swapBytes:+start[2],swapDelta:+peak[1],majorFaults:+done[1],
       assignedMiB:256,verifiedMiB:272,passed:true});
   }
-  return {read,write,finishRepair,has:n=>hashes.has(n),verify};
+  return {read,write,active:()=>peers.slice(),finishRepair,has:n=>hashes.has(n),verify};
 }
