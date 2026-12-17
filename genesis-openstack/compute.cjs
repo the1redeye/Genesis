@@ -40,13 +40,13 @@ function compute(manager,profile,origin,token,trace=false){
       for await(const chunk of req){body+=chunk;if(body.length>8192)return fail(413,'Request too large');}
       let obj;try{obj=JSON.parse(body);}catch{return fail(400,'Invalid JSON');}
       const s=obj?.server;
-      if(trace)console.log('create fields',Object.keys(obj||{}),Object.keys(s||{}));
+      if(trace)console.log('create fields',Object.keys(obj||{}),s);
       if(!s||Object.keys(obj).length!==1||typeof s.name!=='string'||!/^[-a-zA-Z0-9_. ]{1,64}$/.test(s.name)||
         s.imageRef!==image.id||String(s.flavorRef)!==flavor.id)return fail(400,'Unsupported profile');
       for(const [k,v] of Object.entries(s)){
         if(['imageRef','flavorRef','name'].includes(k))continue;
         if(['min_count','max_count'].includes(k)&&v===1)continue;
-        if(['metadata','security_groups','networks','block_device_mapping_v2','personality'].includes(k)&&v&&typeof v==='object'&&!Object.keys(v).length)continue;
+        if(['metadata','security_groups','networks','block_device_mapping_v2','personality'].includes(k)&&(v===null||(typeof v==='object'&&!Object.keys(v).length)))continue;
         if(k==='networks'&&v==='none')continue;
         if(k==='config_drive'&&v===false)continue;
         return fail(400,'Unsupported field '+k);
