@@ -8,7 +8,7 @@ const files=new Map(allowed.map(name=>['/'+name,readFileSync(new URL('../'+name,
 const secret=()=>randomBytes(24).toString('base64url');
 export function lab({key,cert,origin,count=1}){
   const url=new URL(origin);
-  if(url.protocol!=='https:'||url.origin!==origin||![1,2].includes(count))throw Error('Expected an HTTPS origin and one or two providers');
+  if(url.protocol!=='https:'||url.origin!==origin||![1,2,7].includes(count))throw Error('Expected an HTTPS origin and one, two or seven providers');
   const owner=secret(),members=Array.from({length:count},()=>({token:secret()}));
   const deadline=Date.now()+15*60*1000;
   const server=createServer({key,cert},async(req,res)=>{
@@ -41,14 +41,14 @@ export function lab({key,cert,origin,count=1}){
         m[write]={type:write,sdp:description.sdp};
       }
       res.setHeader('Content-Type','application/json');
-      end(200,JSON.stringify({description:m[read]||null}));
+      end(200,JSON.stringify({description:m[read]||null,index:members.indexOf(m),count}));
     }catch{end(400);}
   });
   return {server,links:[origin+'/#owner-'+count+'-'+owner,...members.map(m=>origin+'/#peer-'+m.token)]};
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   const [origin,keyFile,certFile,n='1']=process.argv.slice(2);
-  if(!certFile)throw Error('Usage: node genesis-lan/server.mjs https://HOST:8443 key.pem cert.pem [1|2]');
+  if(!certFile)throw Error('Usage: node genesis-lan/server.mjs https://HOST:8443 key.pem cert.pem [1|2|7]');
   const {server,links}=lab({origin,key:readFileSync(keyFile),cert:readFileSync(certFile),count:Number(n)});
   server.listen(Number(new URL(origin).port||443),new URL(origin).hostname,()=>{
     console.log('Private links expire in 15 minutes. Keep each link on its assigned device.');
