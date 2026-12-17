@@ -164,7 +164,7 @@ try {
   // Use MTTCG even though this first probe has exactly one guest vCPU.
   report.tcgThreadMode='multi';report.guestVcpus=1;
   report.stage='qemu-running';display();
-  if(linuxMode){
+  if(linuxMode&&typeof globalThis.Worker==="function"){
     const {installSpan,liveProbe}=await import('/genesis-ram/live.mjs');
     span=installSpan();
     if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
