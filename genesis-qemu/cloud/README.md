@@ -47,9 +47,28 @@ guest check produces ERROR. The boot ID is assigned by the owner at readiness.
 The guest serial validator independently checks one PID 1 boot marker and
 an unbroken sequence from heartbeat 1. The hardware profile uses local CPU
 and base RAM with a 192 MiB WebRTC swap device, on one physical host.
-There is no persistent scheduling, network interface in the guest, owner
+There is no persistent scheduling, external network interface in the guest, owner
 failover or multi-tenant isolation.
 
 Run node cloud/test-service.cjs for lifecycle tests with a simulated owner.
 Run node cloud/test-linux.cjs for the full browser and guest test with the
 prepared fixture. This starts and discards its own temporary instance.
+
+## Guest web service
+
+After the workload check, Linux brings up its loopback interface and starts
+a separate HTTP server process on 127.0.0.1 port 8080 inside the VM. Select
+**Check guest web server** on the dashboard, or send an authenticated GET
+to `/v1/instances/{id}/health` on the local management service.
+
+The gateway sends a fresh random challenge through the pinned guest control
+page. Guest PID 1 performs a TCP GET to its own web server. The browser
+checks the HTTP framing, challenge, server PID, kernel and request counter
+before the host returns the verified JSON. One request is allowed at a
+time. The endpoint accepts no destination, arbitrary URL or headers to
+forward. It returns 401 without a token, 429 when busy, 503 when inactive
+and 502 on a failed guest response.
+
+This test covers loopback TCP and the private Genesis application gateway.
+QEMU still uses `-nic none`. There is no guest Ethernet adapter, external
+IP routing, DNS, general web proxy or publicly reachable endpoint.

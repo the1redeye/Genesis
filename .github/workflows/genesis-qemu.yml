@@ -66,6 +66,7 @@ jobs:
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
+          node ../genesis-ram/test-guest-http.mjs
           node ../genesis-ram/test-swap.mjs
           node ../genesis-ram/test-pressure-loss.mjs
           node ../genesis-ram/test-inflight.mjs
@@ -125,7 +126,7 @@ jobs:
       - name: Verify 272 MiB on a 256 MiB Linux guest with WebRTC swap read loss and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
-      - name: Provision Linux, recover interrupted swap, reconnect viewers and stop the instance
+      - name: Provision Linux, recover swap and verify guest TCP HTTP with zero viewers
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node cloud/test-linux.cjs
       - name: Manage a second real Linux instance using OpenStackClient and the Genesis viewer

@@ -20,7 +20,7 @@ export function installSpan(){
   globalThis.Worker=RamWorker;
   return {get:()=>ram,close:()=>{globalThis.Worker=Original;}};
 }
-export function liveProbe(config,kill,report,providers=null){
+export function liveProbe(config,kill,report,providers=null,onControl=null){
   const peers=providers??config.map(httpProvider),pager=createPager(peers.slice(0,5),N);
   const state=report.ram={phase:0,pages:N,bytes:N*PAGE,losses:[],guestChecks:[],repaired:0};
   let pages,cmd,digests,previous,finished;
@@ -35,6 +35,7 @@ export function liveProbe(config,kill,report,providers=null){
     }
     check(slots.size===N+1,'Missing pinned guest pages');
     pages=Array.from({length:N},(_,n)=>new Uint8Array(ram.buffer,ram.byteOffset+slots.get(n)*4,PAGE));
+    if(onControl)onControl(ram.subarray(slots.get(N),slots.get(N)+WORDS));
     cmd=ram.subarray(slots.get(N)+4,slots.get(N)+5);
     check(Atomics.load(cmd,0)===0,'Unexpected initial command');
   }

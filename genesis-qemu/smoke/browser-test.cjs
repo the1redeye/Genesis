@@ -187,6 +187,13 @@ const server=http.createServer(async(req,res)=>{
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
    if(managed){
      assert.ok(report.bootId);
+     process.on('message',async m=>{
+       if(stopping||m?.type!=='health')return;
+       let body=null;
+       try{body=await page.evaluate(value=>window.fetchGuestHealth(value),m.challenge);}
+       catch(e){console.error('Guest gateway',e.message);}
+       if(process.connected&&!stopping)process.send({type:'http',challenge:m.challenge,body});
+     });
      let last=0;
      while(!stopping){
        const sample=await page.evaluate(()=>{

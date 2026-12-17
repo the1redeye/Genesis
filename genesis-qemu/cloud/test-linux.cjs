@@ -48,6 +48,22 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     await second.close();
     assert.equal(browser.contexts().length,0);
     const before=manager.get();
+    const endpoint=service.origin+'/v1/instances/'+id+'/health';
+    assert.equal((await fetch(endpoint)).status,401);
+    async function checkHTTP(){
+      const r=await fetch(endpoint,{headers:service.headers});
+      assert.equal(r.status,200);
+      const reply=await r.json();
+      assert.equal(reply.kernel,before.kernel);
+      assert.equal(reply.port,8080);assert.ok(reply.pid>1);
+      assert.match(reply.challenge,/^[0-9a-f]{32}$/);
+      assert.equal(browser.contexts().length,0);
+      return reply;
+    }
+    const a=await checkHTTP(),b=await checkHTTP();
+    assert.notEqual(a.challenge,b.challenge);
+    assert.equal(a.pid,b.pid);
+    assert.equal(a.requests,2);assert.equal(b.requests,3);
     const until=Date.now()+90000;
     while(manager.get().heartbeat<before.heartbeat+5&&Date.now()<until){
       assert.equal(manager.get().state,'ACTIVE');
@@ -59,6 +75,11 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     const third=await open();
     await state(third,'ACTIVE');
     assert.equal(await third.innerText('#id'),id);
+    await third.click('#check');
+    await third.waitForSelector('#response:visible');
+    assert.equal(await third.innerText('#response'),'HTTP 200 · Linux PID '+a.pid+' · port 8080 · request 4');
+    console.log('GENESIS_GUEST_HTTP_PASSED',JSON.stringify({viaCLI,pid:a.pid,port:b.port,kernel:a.kernel,
+      noViewerRequests:[a.requests,b.requests],reconnectedRequest:4}));
     const resumed=Number(await third.innerText('#beat'));
     assert.ok(resumed>=after.heartbeat);
     if(cli){
@@ -70,6 +91,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     }
     await state(third,'STOPPED');
     assert.equal(manager.get().state,'STOPPED');
+    assert.equal((await fetch(endpoint,{headers:service.headers})).status,503);
     if(cli)console.log('GENESIS_OPENSTACK_LINUX_PASSED',JSON.stringify({id,created:created.status,active:true,deleted:true}));
     console.log('GENESIS_LINUX_PROVISIONING_PASSED',JSON.stringify({
       id,bootId:before.bootId,kernel:before.kernel,verifiedMiB:before.verifiedMiB,

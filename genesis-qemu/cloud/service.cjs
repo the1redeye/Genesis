@@ -11,6 +11,7 @@ function launch(){
     {stdio:['ignore','inherit','inherit','ipc']});
 }
 function controller(start=launch){
+  let pending=null;
   let instance=null,worker=null,exited=Promise.resolve(),last=0;
   const view=()=>instance&&{...instance};
   function error(code,msg){throw Object.assign(Error(msg),{status:code});}
@@ -23,12 +24,17 @@ function controller(start=launch){
     worker=child;instance=record;
     exited=new Promise(resolve=>{
       child.once('close',()=>{
+        pending?.finish(null);
         record.state=record.state==='STOPPING'?'STOPPED':'ERROR';
         worker=null;resolve();
       });
     });
     child.on('error',()=>{if(record.state!=='STOPPING')record.state='ERROR';});
     child.on('message',m=>{
+      if(m?.type==='http'){
+        if(worker===child&&pending?.challenge===m.challenge)pending.finish(m.body);
+        return;
+      }
       if(!['BUILD','ACTIVE'].includes(record.state))return;
       if(m?.stage!=='passed'||!m.bootId||(record.bootId&&record.bootId!==m.bootId)||
          !Number.isSafeInteger(m.heartbeat)||m.heartbeat<=record.heartbeat||
@@ -47,10 +53,31 @@ function controller(start=launch){
     if(result?.state==='ACTIVE'&&Date.now()-last>15000)result.state='STALE';
     return result;
   }
+  async function health(id){
+    const vm=get(id);
+    if(vm.state!=='ACTIVE'||!worker?.connected)error(503,'Guest unavailable');
+    if(pending)error(429,'Guest gateway busy');
+    const challenge=randomBytes(16).toString('hex');
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>finish(null),15000);
+      function finish(body){
+        if(pending?.challenge!==challenge)return;
+        pending=null;clearTimeout(timer);
+        if(body?.challenge!==challenge||body.kernel!==vm.kernel||body.service!=='genesis-linux'||
+           body.port!==8080||!Number.isInteger(body.pid)||body.pid<=1||!Number.isSafeInteger(body.requests)||
+           body.requests<2||instance.state!=='ACTIVE'){
+          reject(Object.assign(Error('Guest request failed'),{status:502}));return;
+        }
+        resolve({service:body.service,challenge,kernel:body.kernel,pid:body.pid,requests:body.requests,port:body.port});
+      }
+      pending={challenge,finish};
+      try{worker.send({type:'health',challenge},err=>{if(err)finish(null);});}catch{finish(null);}
+    });
+  }
   async function stop(id){
     get(id);
     if(worker&&instance.state!=='STOPPING'){
-      instance.state='STOPPING';
+      instance.state='STOPPING';pending?.finish(null);
       if(worker.connected)worker.send('stop');
     }
     const record=instance;
@@ -58,7 +85,7 @@ function controller(start=launch){
     await exited;
     return record&&{...record};
   }
-  return {get,create,stop};
+  return {get,create,stop,health};
 }
 async function listen(manager=controller()){
   const secret=randomBytes(32).toString('hex');
@@ -79,6 +106,8 @@ async function listen(manager=controller()){
       if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
       if(/^\/v2\.1(?:\/|$)/.test(req.url))return await handleCompute(req,res);
       if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      const health=req.url.match(/^\/v1\/instances\/([a-f0-9-]{36})\/health$/);
+      if(health&&req.method==='GET')return send(200,await manager.health(health[1]));
       const route=req.url.match(/^\/v1\/instances(?:\/([a-f0-9-]{36}))?$/);
       if(!route)return send(404,{});
       const id=route[1];

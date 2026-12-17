@@ -10,7 +10,10 @@ async function refresh(method='GET'){
       method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:method==='POST'?JSON.stringify({image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256}):undefined});
     if(!response.ok)throw Error(response.status===401?'Open the private link from the host.':'Request failed ('+response.status+')');
+    const previous=current?.id;
     current=await response.json();
+    if(previous!==current?.id||current?.state!=='ACTIVE')el('response').hidden=true;
+    el('check').hidden=current?.state!=='ACTIVE';
     const state=current?.state||'READY';
     el('state').textContent=state;
     el('id').textContent=current?.id||'';
@@ -23,10 +26,29 @@ async function refresh(method='GET'){
     el('create').disabled=false;
     el('stop').hidden=!['ACTIVE','BUILD','STALE','ERROR'].includes(state);
   }catch(e){
-    el('state').textContent='OFFLINE';el('note').textContent=e.message;
+    el('check').hidden=true;el('response').hidden=true;el('state').textContent='OFFLINE';el('note').textContent=e.message;
     el('create').disabled=true;el('stop').hidden=true;
   }finally{busy=false;}
 }
 el('create').onclick=()=>refresh('POST');
 el('stop').onclick=()=>{if(confirm('Stop this VM and discard its disk and memory?'))refresh('DELETE');};
 refresh();setInterval(()=>refresh(),1500);
+
+el('check').onclick=async()=>{
+  const id=current.id;
+  el('check').disabled=true;
+  try{
+    const r=await fetch('/v1/instances/'+id+'/health',{headers:{Authorization:'Bearer '+token}});
+    if(!r.ok)throw Error('Guest did not respond');
+    const body=await r.json();
+    if(current?.id===id&&current.state==='ACTIVE'){
+      el('response').textContent='HTTP 200 · Linux PID '+body.pid+' · port '+body.port+' · request '+body.requests;
+      el('response').hidden=false;
+    }
+  }catch{
+    if(current?.id===id&&current.state==='ACTIVE'){
+      el('response').textContent='Guest HTTP check failed. Try again.';
+      el('response').hidden=false;
+    }
+  }finally{el('check').disabled=false;}
+};

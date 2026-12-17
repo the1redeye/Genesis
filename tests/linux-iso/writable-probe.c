@@ -66,6 +66,7 @@ static int open_test_disk(void){
 #include "ram-probe.h"
 #include "swap-probe.h"
 #include "capacity.h"
+#include "guest-http.h"
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     struct utsname u;
@@ -86,6 +87,7 @@ int main(void){
     init_ram();
     test_swap();
     test_capacity();
+    init_http(u.release,fd);
     publish_ram();
     unsigned sequence=0;int second_written=0;
     for(;;){
@@ -100,6 +102,7 @@ int main(void){
         }
         if(second_written){get_block(fd,readback,SECOND_OFFSET);if(memcmp(second,readback,BLOCK))fail("second-data-corrupted");}
         poll_ram();
+        poll_http();
         printf("GENESIS_LINUX_HEARTBEAT sequence=%u\n",sequence);
         sleep(1);
     }

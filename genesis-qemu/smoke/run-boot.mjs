@@ -1,3 +1,4 @@
+import {guestHTTP} from '/genesis-ram/guest-http.mjs';
 // Real compiled QEMU acceptance test: in-process or actual loopback providers.
 // This test does not prove physically distributed CPU/RAM.
 import createQEMU from '/qemu/out.js';
@@ -18,7 +19,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let pinnedControl,swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -179,7 +180,7 @@ try {
       const {connectPool}=await import('/genesis-rtc/transport.mjs');
       const ids=await window.rtcIds();
       rtcPool=await connectPool(ids,window.rtcSignal,window.rtcDrop);
-      ramProbe=liveProbe(ids.map(sessionId=>({sessionId})),rtcPool.kill,report,rtcPool.peers);
+      ramProbe=liveProbe(ids.map(sessionId=>({sessionId})),rtcPool.kill,report,rtcPool.peers,control=>{pinnedControl=control;});
       report.ram.rtc=rtcPool.stats;
     }else if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
   }
@@ -246,6 +247,9 @@ try {
   // Managed instances retain all I/O bridges until the owner is stopped.
   // Continue checking the guest's serial stream even with zero viewers.
   if(params.get('managed')==='1'&&linuxMode){
+    const ready=readGuest().match(/^GENESIS_HTTP_READY port=8080 pid=(\d+)\r?$/m);
+    if(!ready||Number(ready[1])<=1||!pinnedControl)throw Error('Guest HTTP gateway unavailable');
+    window.fetchGuestHealth=guestHTTP(pinnedControl,Number(ready[1]),report.guestKernel);
     report.bootId=crypto.randomUUID();
     let last=report.heartbeatCount,changed=performance.now();
     while(report.stage==='passed'){
