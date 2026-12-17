@@ -136,7 +136,7 @@ try {
     report.writable=writableProbe.report;
     const {attachVolatileDevice}=await import('/storage/qemu/disk-mailbox.mjs');
     const {swapBackend}=await import('/genesis-ram/swap.mjs');
-    swap=swapBackend(await window.swapEndpoints(),window.loseSwapPeers,report);
+    swap=swapBackend(await window.swapEndpoints(),window.loseSwapPeers,report,params.get('loss')==='write'?'write':'read');
     swapDevice=attachVolatileDevice(swap.size,swap.transfer);
   }
   // BIOS files only are copied to QEMU's virtual FS. The ISO itself is never

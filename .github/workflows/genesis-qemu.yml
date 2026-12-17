@@ -119,6 +119,9 @@ jobs:
       - name: Verify 272 MiB on a 256 MiB Linux guest during two active swap provider failures and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
+      - name: Lose two swap providers during Linux page-out and require additional writes and verified reads
+        if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
+        run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk --loss-on-write
       - name: No persisted build artifacts
         if: always()
         run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."

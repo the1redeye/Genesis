@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
+const writeLoss=process.argv.includes('--loss-on-write');
 const writableMode=process.argv.includes('--writable-disk');
 const linuxMode=process.argv.includes('--linux-iso')||writableMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
@@ -52,8 +53,8 @@ const server=http.createServer(async(req,res)=>{
 (async()=>{
  let browser,page;
  const logs=[];
- const reportName=(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
- const logName=(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
+ const reportName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -78,7 +79,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
-   const query=new URLSearchParams({providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
+   const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
@@ -111,6 +112,11 @@ const server=http.createServer(async(req,res)=>{
      const cap=report.capacity;
      assert.ok(cap.passed&&cap.verifiedMiB>cap.assignedMiB&&cap.majorFaults>0);
      assert.ok(cap.readSlots>=4096&&cap.writtenSlots>=4096);
+     assert.equal(cap.trigger,writeLoss?'write':'read');
+     if(writeLoss){
+       assert.ok(cap.slotsAtLoss>=12288&&cap.writesAfterLoss>0&&cap.readsAfterLoss>0);
+       assert.ok(cap.writtenSlots>cap.slotsAtLoss);
+     }
      assert.ok(cap.slotsAtLoss>=4096&&cap.degradedReads>=128&&cap.repairedDuringIO>0);
      assert.ok(cap.redundancyRestored&&cap.verifiedWithSpares===cap.repaired);
      assert.equal(cap.repaired+cap.replacedByWrite,cap.slotsAtLoss);

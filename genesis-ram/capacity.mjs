@@ -32,6 +32,7 @@ export function capacityStore(peers,report,lossTest=null){
     require(lost.length===2&&lost.every((pid,i)=>pid===peers[replacements[i]].pid),'Wrong capacity processes lost');
     state.lost=lost;state.spares=next.map(p=>p.pid);
     state.slotsAtLoss=hashes.size;state.readsAtLoss=state.gets;
+    state.writesAtLoss=state.puts;state.trigger=lossTest.trigger||'read';
     queue=[...hashes.keys()].sort((a,b)=>a-b);
     queue.forEach(n=>pending.add(n));
     peers=peers.slice();
@@ -40,6 +41,7 @@ export function capacityStore(peers,report,lossTest=null){
   async function write(first,bytes){
     const count=bytes.length/PAGE;
     require(Number.isInteger(count)&&count>0&&count<=16,'Invalid batch');
+    if(lossTest?.trigger==='write'&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
     const groups=peers.map(()=>new Uint8Array(count*WIDTH)),sums=[];
     for(let i=0;i<count;i++){
       const page=bytes.subarray(i*PAGE,(i+1)*PAGE);
@@ -91,7 +93,7 @@ export function capacityStore(peers,report,lossTest=null){
     state.repaired+=count;
   }
   async function read(first,count){
-    if(lossTest&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
+    if(lossTest&&lossTest.trigger!=='write'&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
     const missing=Array.from({length:count},(_,i)=>first+i).filter(n=>pending.has(n));
     const output=await reconstruct(first,count,missing.length?survivors:all);
     for(let i=0;i<count;i++)reads.add(first+i);
@@ -124,6 +126,7 @@ export function capacityStore(peers,report,lossTest=null){
     require(lines.length===3&&start&&peak&&done,'Incomplete pressure evidence');
     require(+start[1]>0&&+start[1]<=256*MiB&&+peak[1]>=16*MiB&&+peak[1]<=+start[2],'Insufficient swap usage');
     require(hashes.size>=4096&&reads.size>=4096,'Insufficient distinct capacity slots');
+    if(lossTest?.trigger==='write')require(state.writesAfterLoss>0&&state.writtenSlots>state.slotsAtLoss,'Missing pressure writes after loss');
     if(lossTest)require(state.redundancyRestored&&state.repairedDuringIO>0,'No live capacity repair');
     Object.assign(state,{usableBytes:+start[1],swapBytes:+start[2],swapDelta:+peak[1],majorFaults:+done[1],
       assignedMiB:256,verifiedMiB:272,passed:true});

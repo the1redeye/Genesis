@@ -111,3 +111,11 @@ Run node genesis-ram/test-pressure-loss.mjs for a smaller real-process
 test with a concurrent workload rewrite between reads and another process
 loss after repair. The browser test uses predetermined membership and
 fault injection. There is no general failure detector or multi-host test.
+
+A separate browser boot with `--loss-on-write` terminates two providers
+just before a batch write after at least 12,288 slots have been stored.
+The test requires additional distinct slots to be written on the new
+placement, guest reads from the surviving shards of earlier slots, and
+verification of the complete workload. Injection is between operations,
+before sending the triggered batch. Mid-request network failure and
+ambiguous partial commits are outside this proof.

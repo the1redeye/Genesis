@@ -3,10 +3,10 @@ import {createPager,PAGE} from './pages.mjs';
 import {httpProvider} from '../genesis-storage/disk.mjs';
 const SIZE=192*1024*1024;
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
-export function swapBackend(config,kill,report){
+export function swapBackend(config,kill,report,trigger="read"){
   const peers=config.map(httpProvider);
   const pager=createPager(peers.slice(0,5),SIZE/PAGE);
-  const lossTest=config.length===9?{threshold:4096,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
+  const lossTest=config.length===9?{trigger,threshold:trigger==="write"?12288:4096,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
   const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report,lossTest);
   const written=new Map(),recovered=new Map();
   const state=report.swap={writtenPages:0,restoredPages:0,lost:[],flushes:0};
