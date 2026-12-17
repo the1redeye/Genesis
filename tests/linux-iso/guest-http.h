@@ -28,8 +28,8 @@ static int send_all(int fd,const char *p,size_t len){
     }
     return 0;
 }
-static int read_all(int fd,char *out,size_t size){
-    struct timeval timeout={.tv_sec=4};
+static int read_deadline(int fd,char *out,size_t size,int seconds){
+    struct timeval timeout={.tv_sec=seconds};
     if(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout))return -1;
     size_t used=0;
     while(used<size-1){
@@ -40,6 +40,7 @@ static int read_all(int fd,char *out,size_t size){
     }
     return -1;
 }
+static int read_all(int fd,char *out,size_t size){return read_deadline(fd,out,size,4);}
 static int format_get(char *dst,size_t size,const char *challenge){
     return snprintf(dst,size,"GET /health/%s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",challenge);
 }

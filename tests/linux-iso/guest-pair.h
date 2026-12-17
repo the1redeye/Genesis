@@ -50,7 +50,7 @@ static void *pair_app(void *unused){
             struct sockaddr_in remote={0};socklen_t size=sizeof remote;
             int fd=accept(listener,(struct sockaddr*)&remote,&size);
             if(fd<0||remote.sin_addr.s_addr!=htonl(CLIENT_IP))fail("pair-source");
-            int n=read_all(fd,wire,sizeof wire);
+            int n=read_deadline(fd,wire,sizeof wire,15);
             if(n<1||sscanf(wire,"GET /%32[0-9a-f]",nonce)!=1||strlen(nonce)!=32)fail("pair-get");
             int expected=snprintf(request,sizeof request,"GET /%s HTTP/1.1\r\nHost: 10.78.0.1:8082\r\nConnection: close\r\n\r\n",nonce);
             if(n!=expected||memcmp(request,wire,(size_t)n))fail("pair-request");
@@ -68,7 +68,7 @@ static void *pair_app(void *unused){
             if(getsockname(fd,(struct sockaddr*)&local,&size)||local.sin_addr.s_addr!=htonl(CLIENT_IP))fail("pair-client-address");
             int n=snprintf(request,sizeof request,"GET /%s HTTP/1.1\r\nHost: 10.78.0.1:8082\r\nConnection: close\r\n\r\n",nonce);
             if(send_all(fd,request,(size_t)n)||shutdown(fd,SHUT_WR))fail("pair-send");
-            n=read_all(fd,wire,sizeof wire);close(fd);
+            n=read_deadline(fd,wire,sizeof wire,15);close(fd);
             int length=0,offset=0;
             if(n<1||sscanf(wire,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%n",&length,&offset)!=1||
                offset<=0||length<=0||length>300||n!=length+offset||!strstr(wire+offset,nonce))fail("pair-receive");

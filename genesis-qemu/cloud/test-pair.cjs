@@ -47,10 +47,15 @@ async function until(fn,timeout){
   }
 }
 (async()=>{
-  const server=start('server'),client=start('client');
-  const guests=[server,client];
+  // Stagger memory pressure on the single CI runner. Keep the server
+  // alive and require its heartbeat to advance during client startup.
+  const server=start('server'),guests=[server];
   try{
-    await until(()=>guests.map(g=>g.sample()).every(Boolean),2520000);
+    await until(()=>server.sample(),2520000);
+    const initial=server.sample().heartbeat;
+    const client=start('client');guests.push(client);
+    await until(()=>server.sample()&&client.sample(),2520000);
+    assert.ok(server.sample().heartbeat>initial);
     const before=guests.map(g=>g.sample());
     assert.notEqual(before[0].bootId,before[1].bootId);
     const offer=await server.rpc('setup');
