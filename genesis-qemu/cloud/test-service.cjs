@@ -108,3 +108,75 @@ async function testFleet(){
   console.log('GENESIS_FLEET_PASSED');
 }
 testFleet().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+async function testPoolAdmission(){
+  const {createPool}=require('../../genesis-pool/pool.cjs');
+  const {provision}=require('./service.cjs');
+  const pool=createPool();
+  const size={vcpus:1,memoryMiB:256};
+  const host=pool.join('local',size);
+  const children=[];
+  let fail=true;
+  const manager=provision(pool.cloud,()=>{
+    if(fail)throw Error('spawn failed');
+    const child=new EventEmitter();
+    child.connected=true;
+    child.send=()=>{};
+    children.push(child);
+    return child;
+  });
+  assert.throws(()=>manager.create(profile),/spawn failed/);
+  fail=false;
+  const service=await listen(manager);
+  try{
+    const create=()=>fetch(service.origin+'/v1/instances',{
+      method:'POST',headers:service.headers,body:JSON.stringify(profile)});
+    const response=await create();
+    assert.equal(response.status,202);
+    const vm=await response.json();
+    assert.equal(vm.hardware.capacity,'single');
+    assert.equal(vm.hardware.resources.memoryMiB,256);
+    assert.equal(vm.hardware.resources.vcpus,1);
+    children[0].emit('message',{stage:'passed',heartbeat:1,kernel:'fixture',
+      bootId:'same-boot',replicas:3,verifiedMiB:272});
+    const add=()=>fetch(service.origin+'/v1/fleet/client',{method:'POST',headers:service.headers});
+    assert.equal((await add()).status,503);
+    assert.equal(children.length,1);
+    const extra=pool.join('second',size);
+    assert.equal(manager.get(vm.id).hardware.capacity,'standby-reserved');
+    assert.equal((await add()).status,202);
+    assert.equal(children.length,2);
+    assert.equal(manager.get(vm.id).hardware.capacity,'single');
+    children[1].emit('error',Error('owner failed'));
+    assert.throws(()=>pool.cloud.reserve(size),/Insufficient/);
+    children[1].emit('close');
+    assert.equal(manager.get(vm.id).hardware.capacity,'standby-reserved');
+    extra.leave();
+    assert.equal(manager.get(vm.id).hardware.id,vm.hardware.id);
+    assert.equal(manager.get(vm.id).bootId,'same-boot');
+    host.leave();
+    assert.equal(manager.get(vm.id).state,'STALE');
+    assert.equal(manager.get(vm.id).hardware.capacity,'unavailable');
+    pool.join('local',size);
+    const stopping=manager.stop(vm.id);
+    assert.throws(()=>pool.cloud.reserve(size),/Insufficient/);
+    children[0].emit('close');
+    await stopping;
+    assert.equal(manager.get(vm.id).hardware,null);
+    await manager.stop();
+    const check=pool.cloud.reserve(size);
+    const {image,flavor}=require('../../genesis-openstack/compute.cjs');
+    const nova=await fetch(service.origin+'/v2.1/servers',{method:'POST',
+      headers:{'X-Auth-Token':service.url.split('#')[1]},
+      body:JSON.stringify({server:{name:'capacity',imageRef:image.id,flavorRef:flavor.id}})});
+    assert.equal(nova.status,503);
+    assert.equal(children.length,2);
+    pool.cloud.release(check);
+    console.log('GENESIS_POOL_ADMISSION_PASSED');
+  }finally{
+    for(const child of children)child.emit('close');
+    await service.close();
+  }
+}
+testPoolAdmission().catch(e=>{console.error(e);process.exitCode=1;});
