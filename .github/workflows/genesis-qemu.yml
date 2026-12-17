@@ -64,6 +64,7 @@ jobs:
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
           node ../genesis-ram/test-swap.mjs
+          node ../genesis-ram/test-pressure-loss.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -115,7 +116,7 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
-      - name: Verify 272 MiB on a 256 MiB Linux guest, disk quorum and RAM recovery
+      - name: Verify 272 MiB on a 256 MiB Linux guest during two active swap provider failures and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: No persisted build artifacts

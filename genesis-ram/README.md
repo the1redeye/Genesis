@@ -88,7 +88,26 @@ capacity slots written and read through the browser transport.
 For this second phase each peer holds one mutable shard per occupied
 swap slot. The single writer batches up to 16 pages per request, checks
 all five shard readbacks, and keeps SHA-256 digests for reconstruction.
-An ambiguous write fences the device. The capacity phase runs after
-repair, without another injected failure. It measures virtual memory
-capacity on one physical host. It does not expand the emulator's base
+An ambiguous write fences the device. The capacity phase injects a second pair of
+swap provider failures after the initial repair. It measures virtual
+memory capacity on one physical host. It does not expand the emulator's base
 RAM, distribute CPU execution or provide durable swap across restarts.
+
+## Active paging failure and repair
+
+The Linux swap harness starts nine processes, five active and four spares
+for the two loss events. At the first capacity read after 4,096 distinct
+slots are populated, the test kills two active processes and waits for
+their exits before serving the request. The first 128 distinct degraded
+slots must be read from the three surviving shards. Repair runs in bounded
+batches during subsequent reads, with a serialized final sweep once the
+guest has verified and released the allocation. A fresh three-shard
+reconstruction requires both new providers and one original survivor for
+each repaired slot. Guest traffic counters exclude maintenance reads.
+A write covering a pending slot publishes all five new shards and removes
+that slot from the repair queue. The old contents cannot replace the write.
+
+Run node genesis-ram/test-pressure-loss.mjs for a smaller real-process
+test with a concurrent workload rewrite between reads and another process
+loss after repair. The browser test uses predetermined membership and
+fault injection. There is no general failure detector or multi-host test.

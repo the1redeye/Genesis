@@ -60,7 +60,7 @@ const server=http.createServer(async(req,res)=>{
    if(writableMode){
      const {createDurableHarness}=await import('../../genesis-storage/qemu/provider-harness.mjs');
      const {startRamPeers}=await import('../../genesis-ram/harness.mjs');
-     swapPeers=await startRamPeers('http://127.0.0.1:'+server.address().port);
+     swapPeers=await startRamPeers('http://127.0.0.1:'+server.address().port,9);
      ramPeers=await startRamPeers('http://127.0.0.1:'+server.address().port);
      const {createVoters}=await import('../../genesis-control/voter-harness.mjs');
      voters=await createVoters('http://127.0.0.1:'+server.address().port);
@@ -111,6 +111,12 @@ const server=http.createServer(async(req,res)=>{
      const cap=report.capacity;
      assert.ok(cap.passed&&cap.verifiedMiB>cap.assignedMiB&&cap.majorFaults>0);
      assert.ok(cap.readSlots>=4096&&cap.writtenSlots>=4096);
+     assert.ok(cap.slotsAtLoss>=4096&&cap.degradedReads>=128&&cap.repairedDuringIO>0);
+     assert.ok(cap.redundancyRestored&&cap.verifiedWithSpares===cap.repaired);
+     assert.equal(cap.repaired+cap.replacedByWrite,cap.slotsAtLoss);
+     assert.equal(new Set([...cap.lost,...cap.spares,...report.swap.lost]).size,6);
+     assert.equal(report.swap.finalRepairedSlots,9);
+     console.log('GENESIS_PRESSURE_FAILOVER_PASSED',JSON.stringify(cap));
      console.log('GENESIS_LINUX_MEMORY_CAPACITY_PASSED',JSON.stringify(cap));
      const swap=report.swap;
      assert.ok(swap.passed&&swap.majorFaults>0);

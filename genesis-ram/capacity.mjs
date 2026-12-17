@@ -14,10 +14,29 @@ async function request(peer,first,count,payload){
   if(payload)require(bytes.every((x,i)=>x===payload[i]),'Wrong RAM batch readback');
   return bytes;
 }
-export function capacityStore(peers,report){
+export function capacityStore(peers,report,lossTest=null){
   require(peers.length===5&&new Set(peers.map(p=>p.id)).size===5,'Five active peers required');
   const hashes=new Map(),reads=new Set();
   const state=report.capacity={writtenSlots:0,readSlots:0,puts:0,gets:0};
+  // The mailbox serializes all requests. Keep the shard positions of
+  // survivors fixed while the two missing positions are rebuilt.
+  const survivors=[0,1,4],replacements=[2,3],all=[0,1,2,3,4];
+  const pending=new Set(),degraded=new Set();
+  let queue=[],cursor=0;
+  Object.assign(state,{lost:[],repaired:0,replacedByWrite:0,degradedReads:0,
+    verifiedWithSpares:0,readsAfterLoss:0,writesAfterLoss:0});
+  async function inject(){
+    const next=lossTest.spares;
+    require(next.length===2&&new Set([...peers,...next].map(p=>p.pid)).size===7,'Need independent replacement processes');
+    const lost=await lossTest.kill();
+    require(lost.length===2&&lost.every((pid,i)=>pid===peers[replacements[i]].pid),'Wrong capacity processes lost');
+    state.lost=lost;state.spares=next.map(p=>p.pid);
+    state.slotsAtLoss=hashes.size;state.readsAtLoss=state.gets;
+    queue=[...hashes.keys()].sort((a,b)=>a-b);
+    queue.forEach(n=>pending.add(n));
+    peers=peers.slice();
+    replacements.forEach((j,i)=>{peers[j]=next[i];});
+  }
   async function write(first,bytes){
     const count=bytes.length/PAGE;
     require(Number.isInteger(count)&&count>0&&count<=16,'Invalid batch');
@@ -29,11 +48,15 @@ export function capacityStore(peers,report){
     }
     const [digests]=await Promise.all([Promise.all(sums),...peers.map((p,j)=>request(p,first,count,groups[j]))]);
     digests.forEach((h,i)=>hashes.set(first+i,h));
+    if(state.lost.length){
+      state.writesAfterLoss++;
+      for(let i=0;i<count;i++)if(pending.delete(first+i))state.replacedByWrite++;
+    }
     state.writtenSlots=hashes.size;state.puts++;
   }
-  async function read(first,count){
-    const replies=await Promise.allSettled(peers.map(p=>request(p,first,count)));
-    const valid=replies.flatMap((r,index)=>r.status==='fulfilled'?[{index,data:r.value}]:[]);
+  async function reconstruct(first,count,indices){
+    const replies=await Promise.allSettled(indices.map(j=>request(peers[j],first,count)));
+    const valid=replies.flatMap((r,index)=>r.status==='fulfilled'?[{index:indices[index],data:r.value}]:[]);
     require(valid.length>=3,'Missing RAM batch quorum');
     const output=new Uint8Array(count*PAGE);
     await Promise.all(Array.from({length:count},async(_,i)=>{
@@ -41,13 +64,57 @@ export function capacityStore(peers,report){
       for(let a=0;a<parts.length-2;a++)for(let b=a+1;b<parts.length-1;b++)for(let c=b+1;c<parts.length;c++){
         const page=decode([parts[a],parts[b],parts[c]]);
         if(await sha256(page)===hashes.get(first+i)){
-          output.set(page,i*PAGE);reads.add(first+i);return;
+          output.set(page,i*PAGE);return;
         }
       }
       throw Error('Unverified capacity page');
     }));
-    state.readSlots=reads.size;state.gets++;
     return output;
+  }
+  async function rebuild(){
+    while(cursor<queue.length&&!pending.has(queue[cursor]))cursor++;
+    if(cursor===queue.length)return;
+    const first=queue[cursor++];
+    let count=1;
+    while(count<16&&queue[cursor]===first+count&&pending.has(first+count)){count++;cursor++;}
+    const data=await reconstruct(first,count,survivors);
+    const groups=replacements.map(()=>new Uint8Array(count*WIDTH));
+    for(let i=0;i<count;i++){
+      const parts=encode(data.subarray(i*PAGE,(i+1)*PAGE));
+      replacements.forEach((j,k)=>groups[k].set(parts[j],i*WIDTH));
+    }
+    await Promise.all(replacements.map((j,k)=>request(peers[j],first,count,groups[k])));
+    // Force a separate read using both new shards and only one survivor.
+    await reconstruct(first,count,[2,3,4]);
+    state.verifiedWithSpares+=count;
+    for(let i=0;i<count;i++)pending.delete(first+i);
+    state.repaired+=count;
+  }
+  async function read(first,count){
+    if(lossTest&&!state.lost.length&&hashes.size>=lossTest.threshold)await inject();
+    const missing=Array.from({length:count},(_,i)=>first+i).filter(n=>pending.has(n));
+    const output=await reconstruct(first,count,missing.length?survivors:all);
+    for(let i=0;i<count;i++)reads.add(first+i);
+    state.readSlots=reads.size;state.gets++;
+    if(state.lost.length){
+      state.readsAfterLoss++;
+      missing.forEach(n=>degraded.add(n));
+      state.degradedReads=degraded.size;
+      // Bound repair work per I/O. Leave the first 128 distinct
+      // degraded reads entirely dependent on the three survivors.
+      if(degraded.size>=lossTest.minimum){
+        await rebuild();await rebuild();
+      }
+    }
+    return output;
+  }
+  async function finishRepair(){
+    require(state.lost.length===2&&degraded.size>=lossTest.minimum,'Missing degraded guest reads');
+    state.repairedDuringIO=state.repaired;
+    while(pending.size)await rebuild();
+    require(state.repaired>0&&state.repaired+state.replacedByWrite===state.slotsAtLoss&&
+      state.verifiedWithSpares===state.repaired,'Incomplete capacity repair');
+    state.redundancyRestored=true;
   }
   function verify(serial){
     const lines=serial.split(/\r?\n/).slice(0,-1).filter(l=>l.startsWith('GENESIS_PRESSURE_'));
@@ -57,8 +124,9 @@ export function capacityStore(peers,report){
     require(lines.length===3&&start&&peak&&done,'Incomplete pressure evidence');
     require(+start[1]>0&&+start[1]<=256*MiB&&+peak[1]>=16*MiB&&+peak[1]<=+start[2],'Insufficient swap usage');
     require(hashes.size>=4096&&reads.size>=4096,'Insufficient distinct capacity slots');
+    if(lossTest)require(state.redundancyRestored&&state.repairedDuringIO>0,'No live capacity repair');
     Object.assign(state,{usableBytes:+start[1],swapBytes:+start[2],swapDelta:+peak[1],majorFaults:+done[1],
       assignedMiB:256,verifiedMiB:272,passed:true});
   }
-  return {read,write,has:n=>hashes.has(n),verify};
+  return {read,write,finishRepair,has:n=>hashes.has(n),verify};
 }

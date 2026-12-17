@@ -6,7 +6,8 @@ const check=(ok,msg)=>{if(!ok)throw Error(msg);};
 export function swapBackend(config,kill,report){
   const peers=config.map(httpProvider);
   const pager=createPager(peers.slice(0,5),SIZE/PAGE);
-  const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report);
+  const lossTest=config.length===9?{threshold:4096,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
+  const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report,lossTest);
   const written=new Map(),recovered=new Map();
   const state=report.swap={writtenPages:0,restoredPages:0,lost:[],flushes:0};
   function record(map,n,start,len){
@@ -67,7 +68,22 @@ export function swapBackend(config,kill,report){
     check(!state.error&&state.writtenPages===8&&state.restoredPages===8&&state.lost.length===2,'Incomplete remote swap recovery');
     state.majorFaults=Number(match[1]);
     check(state.repairedSlots===9,'Expected swap header and eight pages');
+    if(lossTest){
+      // Called after the guest has finished the pressure test and released
+      // the allocation. Repair the separate immutable swap header too.
+      await capacity.finishRepair();
+      state.finalRepairedSlots=await pager.repair([peers[5],peers[6],peers[7],peers[8],peers[4]]);
+      check(state.finalRepairedSlots===9,'Swap header repair failed');
+    }
     state.passed=true;
   }
-  return {size:SIZE,transfer,verify,verifyCapacity:capacity.verify};
+  // Serialize the final repair sweep with late guest swap traffic.
+  let tail=Promise.resolve();
+  function enqueue(fn){
+    const run=tail.then(fn);
+    tail=run.catch(()=>{});
+    return run;
+  }
+  return {size:SIZE,transfer:(...args)=>enqueue(()=>transfer(...args)),
+    verify:serial=>enqueue(()=>verify(serial)),verifyCapacity:capacity.verify};
 }

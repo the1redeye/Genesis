@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
 import {randomBytes} from 'node:crypto';
-export async function startRamPeers(origin){
+export async function startRamPeers(origin,count=7){
+  assert.ok(count===7||count===9);
   const children=[];
 async function stop(child){
   if(child.exitCode!==null||child.signalCode!==null)return;
@@ -12,7 +13,7 @@ async function stop(child){
 
   const close=()=>Promise.all(children.map(stop));
   try{
-  const configs=await Promise.all(Array.from({length:7},async(_,i)=>{
+  const configs=await Promise.all(Array.from({length:count},async(_,i)=>{
     const token=randomBytes(32).toString('hex');
     const child=fork(new URL('./peer.mjs',import.meta.url),[],{env:{RAM_TOKEN:token,RAM_ORIGIN:origin}});
     children[i]=child;
@@ -20,7 +21,7 @@ async function stop(child){
     assert.equal(m.pid,child.pid);
     return {id:'ram-'+i,pid:m.pid,url:'http://127.0.0.1:'+m.port,token};
   }));
-  assert.equal(new Set(configs.map(c=>c.pid)).size,7);
+  assert.equal(new Set(configs.map(c=>c.pid)).size,count);
   const plan=[[0,1],[2,3],[4]];
   async function kill(indices){
     assert.deepEqual(indices,plan.shift());
