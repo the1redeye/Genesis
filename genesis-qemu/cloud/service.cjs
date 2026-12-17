@@ -10,7 +10,16 @@ function launch(pair){
     ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])],
     {stdio:['ignore','inherit','inherit','ipc']});
 }
-function controller(start=launch,paired=false){
+const {createPool}=require('../../genesis-pool/pool.cjs');
+// The built-in contributor shares the owner's lifetime. This fixed lab
+// budget covers guest profiles only, excluding browser and QEMU overhead.
+// External pools keep their own clocks and heartbeat policies.
+function localCapacity(){
+  const pool=createPool({now:()=>0});
+  pool.join('local',{vcpus:2,memoryMiB:512});
+  return pool.cloud;
+}
+function controller(start=launch,paired=false,capacity=localCapacity()){
   let onActive=()=>{};
   const calls=new Map();
   function cancel(){
@@ -34,19 +43,30 @@ function controller(start=launch,paired=false){
   }
   let pending=null;
   let instance=null,worker=null,exited=Promise.resolve(),last=0;
-  const view=()=>instance&&{...instance};
+  let reservation=null;
+  const view=()=>instance&&{...instance,hardware:reservation?capacity.describe(reservation):null};
   function error(code,msg){throw Object.assign(Error(msg),{status:code});}
   function create(spec,name='genesis'){
     if(!spec||Object.keys(spec).length!==3||Object.entries(profile).some(([k,v])=>spec[k]!==v))
       error(422,'Only the tested Linux profile is available');
     if(worker)error(409,'The VM slot is occupied');
     const record={id:randomUUID(),name,created:new Date().toISOString(),...profile,state:'BUILD',heartbeat:0,bootId:null};
-    const child=start(paired);
+    try{
+      reservation=capacity.reserve({vcpus:profile.vcpus,memoryMiB:profile.memoryMiB});
+    }catch(e){
+      if(e.message==='Insufficient capacity')error(503,'Genesis capacity unavailable');
+      throw e;
+    }
+    let child;
+    try{child=start(paired);}
+    catch(e){capacity.release(reservation);reservation=null;throw e;}
     worker=child;instance=record;
     exited=new Promise(resolve=>{
       child.once('close',()=>{
         pending?.finish(null);cancel();
         record.state=record.state==='STOPPING'?'STOPPED':'ERROR';
+        // An error signal or stop request alone does not prove the owner exited.
+        capacity.release(reservation);reservation=null;
         worker=null;resolve();
       });
     });
@@ -74,7 +94,7 @@ function controller(start=launch,paired=false){
   function get(id){
     if(id&&id!==instance?.id)error(404,'Unknown instance');
     const result=view();
-    if(result?.state==='ACTIVE'&&Date.now()-last>15000)result.state='STALE';
+    if(result?.state==='ACTIVE'&&(Date.now()-last>15000||result.hardware?.capacity==='unavailable'))result.state='STALE';
     return result;
   }
   async function health(id,type='http'){
@@ -118,7 +138,10 @@ function controller(start=launch,paired=false){
   return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;}};
 }
 const {fleet}=require('./fleet.cjs');
-async function listen(manager=fleet(controller(launch,true),controller(launch,true))){
+function provision(capacity=localCapacity(),start=launch){
+  return fleet(controller(start,true,capacity),controller(start,true,capacity));
+}
+async function listen(manager=provision()){
   const secret=randomBytes(32).toString('hex');
   const html=readFileSync(path.join(__dirname,'index.html'));
   const js=readFileSync(path.join(__dirname,'viewer.js'));
@@ -167,7 +190,7 @@ async function listen(manager=fleet(controller(launch,true),controller(launch,tr
   return {origin,url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     async close(){server.close();server.closeAllConnections();await manager.stop();}};
 }
-module.exports={listen,controller,profile,fleet};
+module.exports={provision,listen,controller,profile,fleet};
 if(require.main===module)listen().then(service=>{
   console.log('Private Genesis management link',service.url);
   process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());
