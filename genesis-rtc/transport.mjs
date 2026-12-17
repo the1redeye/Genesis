@@ -29,6 +29,7 @@ function bindProvider(dc,stats){
       check(data instanceof ArrayBuffer&&(data.byteLength===HEADER||data.byteLength===HEADER+WIDTH),'Frame size');
       const view=new Uint8Array(data),op=view[4];
       const hash=Array.from(view.subarray(5,HEADER),x=>x.toString(16).padStart(2,'0')).join('');
+      if(op===2&&view.length===HEADER){dc.send(view);return;}
       let payload;
       if(op===1&&view.length===HEADER+WIDTH){
         const bytes=view.slice(HEADER);
@@ -75,12 +76,29 @@ async function connect(id,signal){
     const n=new DataView(data).getUint32(0),p=pending.get(n);
     if(!p)return;
     clearTimeout(p.timer);pending.delete(n);
+    if(p.op===2){
+      if(data.byteLength===HEADER&&new Uint8Array(data).every((x,i)=>x===p.frame[i]))p.resolve(true);
+      else p.resolve(false);
+      return;
+    }
     if(new Uint8Array(data)[4]!==p.op||data.byteLength!==(p.op?5:5+WIDTH)){
       p.reject(Error('Rejected RTC response'));return;
     }
     if(p.op)stats.puts++;else stats.gets++;
     p.resolve(p.op?undefined:new Uint8Array(data,5));
   };
+  // Browsers may leave an RTC channel open for seconds after its
+  // remote context has exited. Probe liveness using a fresh nonce.
+  async function ping(){
+    if(dc.readyState!=='open')return false;
+    const frame=crypto.getRandomValues(new Uint8Array(HEADER)),n=++seq;
+    new DataView(frame.buffer).setUint32(0,n);frame[4]=2;
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{pending.delete(n);resolve(false);},2500);
+      pending.set(n,{op:2,frame,timer,resolve,reject:()=>resolve(false)});
+      try{dc.send(frame);}catch{pending.delete(n);clearTimeout(timer);resolve(false);}
+    });
+  }
   async function call(hash,bytes){
     check(dc.readyState==='open'&&pending.size<16,'RTC unavailable');
     check(/^[0-9a-f]{64}$/.test(hash)&&(!bytes||bytes.length===WIDTH),'Invalid shard');
@@ -99,10 +117,13 @@ async function connect(id,signal){
     const offer=await local(pc,await pc.createOffer());
     await pc.setRemoteDescription(await signal(id,offer));
     await waitFor(dc,'open',()=>dc.readyState==='open');
-    return {id,get:h=>call(h),put:(h,b)=>call(h,b),stats,
+    check(await ping(),'Connected peer did not answer nonce');
+    return {id,ping,get:h=>call(h),put:(h,b)=>call(h,b),stats,
       async disconnected(){
-        await waitFor(dc,'close',()=>dc.readyState==='closed',10000);
-        stats.closed=true;
+        const observed=dc.readyState;
+        check(!await ping(),'Closed session still responsive');
+        stats.lossEvidence=observed==='open'?'no-nonce-reply':observed;
+        stats.closed=true;rejectAll();pc.close();
       },close(){rejectAll();pc.close();}};
   }catch(e){pc.close();throw e;}
 }
@@ -113,9 +134,11 @@ export async function connectPool(ids,signal,drop){
   const close=()=>peers.forEach(p=>p.close());
   if(peers.length!==ids.length){close();throw results.find(r=>r.status==='rejected').reason;}
   async function kill(indices){
+    check((await Promise.all(indices.map(i=>peers[i].ping()))).every(Boolean),'Provider unavailable before injection');
     const lost=await drop(indices);
     check(lost.length===indices.length&&lost.every((id,i)=>id===ids[indices[i]]),'Wrong browser sessions closed');
     await Promise.all(indices.map(i=>peers[i].disconnected()));
+    check((await Promise.all(peers.filter(p=>!p.stats.closed).map(p=>p.ping()))).every(Boolean),'Survivor liveness failure');
     return lost;
   }
   return {peers,kill,close,stats:peers.map(p=>p.stats)};
