@@ -29,4 +29,4 @@ for i in {1..7}; do
 done
 # Let link-local address configuration settle before starting WebRTC.
 sleep 4
-node network.cjs
+node network.cjs "$@"

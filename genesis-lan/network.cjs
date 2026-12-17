@@ -10,16 +10,38 @@ async function launch(){
   page.on('requestfailed',req=>console.error('Browser request failure',req.failure()?.errorText));
   return {browser,page};
 }
+const automatic=process.argv[2]==='automatic';
 async function provider(){
   const input=createInterface({input:process.stdin});
   const [url]=await once(input,'line');
   const {browser,page}=await launch();
   try{
+    const hold=Number(process.argv[4]);
+    if(hold){
+      // Intercept one real read reply on the provider side. Release only
+      // after the parent has verified the virtual link is physically down.
+      await page.exposeFunction('pendingRead',async()=>{
+        const done=once(input,'line',{signal:AbortSignal.timeout(4000)});
+        console.log('pending');
+        assert.equal((await done)[0],'release');
+      });
+      await page.addInitScript(n=>{
+        const send=RTCDataChannel.prototype.send;
+        RTCDataChannel.prototype.send=function(bytes){
+          if(bytes[4]===3&&--n===0){
+            window.pendingRead().then(()=>{try{send.call(this,bytes);}catch{}});
+            return;
+          }
+          return send.call(this,bytes);
+        };
+      },hold);
+    }
     await page.goto(url,{waitUntil:'commit'});
     await page.waitForFunction(()=>document.body?.dataset.stage==='failed'||document.querySelector('#role')?.textContent.startsWith('Memory provider '),null,{timeout:30000}).catch(()=>{});
     console.error('Provider',process.argv[3],await page.innerText('#status'));
     for await(const command of input){
       if(command==='stop')break;
+      if(command==='release')continue;
       assert.equal(command,'stats');
       const stats=await page.evaluate(async()=> {
         const {snapshot}=await import('/genesis-lan/app.mjs');
@@ -29,12 +51,15 @@ async function provider(){
     }
   }finally{await browser.close();input.close();}
 }
-function start(i,link){
+function start(i,link,hold,onPending){
   const child=spawn('sudo',['-n','ip','netns','exec','genpeer'+i,'runuser','-u',os.userInfo().username,
-    '--','env','HOME='+os.homedir(),'NODE_PATH='+process.env.NODE_PATH,process.execPath,__filename,'provider',String(i)],
+    '--','env','HOME='+os.homedir(),'NODE_PATH='+process.env.NODE_PATH,process.execPath,__filename,'provider',String(i),String(hold)],
     {stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:child.stdout});
   child.stdin.on('error',()=>{});
+  lines.on('line',line=>{
+    if(line==='pending')onPending(i);
+  });
   child.stdin.write(link+'\n');
   return {child,async stats(){
     const response=once(lines,'line',{signal:AbortSignal.timeout(15000)});
@@ -66,8 +91,25 @@ async function run(){
     });
     await new Promise((ok,fail)=>{server.on('error',fail);server.listen(18443,'10.203.91.1',ok);});
     ({browser,page}=await launch());
-    for(let i=1;i<=7;i++)clients.push(start(i,labRun.links[i]));
-    await page.goto(labRun.links[0],{waitUntil:'commit'});
+    const active=[1,2,3,4,5];
+    const pick=()=>active.splice(require('node:crypto').randomInt(active.length),1)[0];
+    const first=[pick(),pick()].sort((a,b)=>a-b),second=active.slice(0,2);
+    const pending=[];
+    function onPending(i){
+      pending.push(i);
+      if(pending.length%2===0){
+        const pair=pending.slice(-2).sort((a,b)=>a-b);
+        assert.deepEqual(pair,pending.length===2?first:second);
+        cut(...pair);
+        for(const index of pair)clients[index-1].child.stdin.write('release\n');
+        console.log('Link cuts with replies pending',pair);
+      }
+    }
+    for(let i=1;i<=7;i++){
+      const hold=first.includes(i)?1:second.includes(i)?258:0;
+      clients.push(start(i,labRun.links[i],automatic?hold:0,onPending));
+    }
+    await page.goto(automatic?labRun.links[0].replace('/#','/?recovery#'):labRun.links[0],{waitUntil:'commit'});
     async function stage(expected){
       await page.waitForFunction(s=>[s,'failed'].includes(document.body?.dataset.stage),expected,{timeout:expected==='writing'?50000:150000});
       assert.equal(await page.getAttribute('body','data-stage'),expected,await page.innerText('#status'));
@@ -75,24 +117,33 @@ async function run(){
     }
     await stage('writing');
     server.close();server.closeAllConnections();
-    await stage('first-loss');
-    cut(3,4);
-    await stage('disconnect');
-    cut(1,2);
+    if(!automatic){
+      await stage('first-loss');
+      cut(3,4);
+      await stage('disconnect');
+      cut(1,2);
+    }
     await stage('passed');
     const result=JSON.parse(await page.innerText('#result'));
     assert.equal(result.localProviders,0);
     assert.equal(result.verifiedAfterDisconnect,4096);
+    if(automatic){
+      assert.equal(pending.length,4);
+      assert.deepEqual(result.events.map(e=>e.lost),[first,second]);
+      assert.deepEqual(result.events.map(e=>e.verified),[4096,0]);
+      assert.equal(result.refused,true);
+    }
     const stats=await Promise.all(clients.map(c=>c.stats()));
     const traffic=stats.map((s,i)=>{
       assert.equal(s.slotWrites,4096);
-      assert.equal(s.slotReads,[8192,8192,0,0,16384,8192,8192][i]);
+      const reads=first.includes(i+1)?16:second.includes(i+1)?4128:i===5?8208:i===6?8192:12320;
+      assert.equal(s.slotReads,automatic?reads:[8192,8192,0,0,16384,8192,8192][i]);
       const bytes=name=>Number(fs.readFileSync('/sys/class/net/gport'+(i+1)+'/statistics/'+name+'_bytes','utf8'));
       const rx=bytes('rx'),tx=bytes('tx');
-      assert.ok(rx>=(s.slotReads+s.slotWrites)*1366&&tx>=s.slotWrites*1366);
+      assert.ok(rx>=(s.slotReads+s.slotWrites-(pending.includes(i+1)?16:0))*1366&&tx>=s.slotWrites*1366);
       return {provider:i+1,reads:s.slotReads,writes:s.slotWrites,rx,tx};
     });
-    console.log('GENESIS_NETWORK_LOSS_PASSED',JSON.stringify({result,traffic,physicalHosts:1}));
+    console.log(automatic?'GENESIS_INFLIGHT_RECOVERY_PASSED':'GENESIS_NETWORK_LOSS_PASSED',JSON.stringify({result,traffic,physicalHosts:1}));
   }catch(error){
     if(page)console.error(await page.innerText('body',{timeout:3000}).catch(()=>'No owner state'));
     throw error;

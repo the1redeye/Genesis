@@ -2,6 +2,8 @@ import {answer,connectPool} from '../genesis-rtc/transport.mjs';
 import {capacityStore} from '../genesis-ram/capacity.mjs';
 const ui=id=>document.getElementById(id);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+import {exerciseRecovery} from './recovery.mjs';
+const automatic=location.search==='?recovery';
 const key=location.hash.slice(1);
 history.replaceState(null,'','/');
 const match=/^(owner-([127])|peer)-([\w-]{32})$/.exec(key);
@@ -83,6 +85,13 @@ async function run(count){
       return indices.map(i=>ids[i]);
     });
     const report={},p=pool.peers;
+    if(automatic&&count===7){
+      const result=await exerciseRecovery(p,status);
+      ui('result').textContent=JSON.stringify(result,null,2);
+      status('Recovered two failed reads and rejected a read below quorum.',100);
+      document.body.dataset.stage='passed';
+      return;
+    }
     document.body.dataset.stage='writing';
     const store=capacityStore(p.slice(0,5),report,{threshold:4096,minimum:4096,
       spares:p.slice(5),kill:()=>pool.kill([2,3])});

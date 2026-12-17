@@ -55,3 +55,26 @@ compares the kernel interface byte counts to the minimum shard traffic.
 The CI certificate and Chromium ICE settings are confined to the test.
 The owner retains the page table. This test covers link loss between
 operations on one host, without a Linux guest or physical device claim.
+
+## Unannounced read failures
+
+The additional CI run loads a read-only 16 MiB snapshot. The test
+harness randomly selects two of the five active providers. It holds
+their first read replies in the provider browsers, drops both network
+links, then releases the replies. The owner has no failure schedule or
+list of selected providers. It verifies the in-flight batch from three
+responses and probes missing providers before replacing them. A timeout
+indicates unreachability, not proof that the remote process exited.
+
+The owner rebuilds all pages and checks each one using both spares
+and a surviving shard. Only after that verification can the spares join
+the active set. Two more original providers lose their links during the
+next read. With no spares left the owner scans the snapshot using the
+three remaining providers. A final local channel closure must cause
+the next read to fail. The test compares owner decisions with the
+independent link cuts and checks per-provider traffic.
+
+Run node genesis-lan/test-recovery.mjs to exercise all ten initial pairs,
+a transient miss, sequential single losses and corrupt repair data.
+This mode serializes reads, blocks writes once reading begins and stops
+on unverifiable data. It does not test live swap writes or owner loss.

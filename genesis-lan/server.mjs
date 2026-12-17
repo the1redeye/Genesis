@@ -2,7 +2,7 @@ import {createServer} from 'node:https';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-const allowed=['genesis-lan/index.html','genesis-lan/app.mjs','genesis-rtc/transport.mjs',
+const allowed=['genesis-lan/index.html','genesis-lan/recovery.mjs','genesis-lan/app.mjs','genesis-rtc/transport.mjs',
   'genesis-ram/pages.mjs','genesis-ram/capacity.mjs','genesis-storage/disk.mjs'];
 const files=new Map(allowed.map(name=>['/'+name,readFileSync(new URL('../'+name,import.meta.url))]));
 const secret=()=>randomBytes(24).toString('base64url');
