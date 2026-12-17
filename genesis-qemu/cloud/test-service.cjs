@@ -180,3 +180,50 @@ async function testPoolAdmission(){
   }
 }
 testPoolAdmission().catch(e=>{console.error(e);process.exitCode=1;});
+
+async function testLaunchSettings(){
+  const {shape,cpuMemory,receipt}=await import('../smoke/hardware.mjs');
+  const cp=require('node:child_process');
+  const key=require.resolve('./service.cjs');
+  const saved=require.cache[key],original=cp.fork;
+  let worker,raw,realController;
+  try{
+    delete require.cache[key];
+    cp.fork=(path,args,options)=>{
+      assert.ok(args.includes('--managed'));
+      raw=options.env.GENESIS_HARDWARE;
+      worker=new EventEmitter();
+      worker.send=m=>{assert.equal(m,'stop');worker.emit('close');};
+      worker.connected=true;
+      return worker;
+    };
+    realController=require('./service.cjs').controller;
+  }finally{
+    cp.fork=original;
+    require.cache[key]=saved;
+  }
+  const owner=realController();
+  const report={stage:'passed',bootId:'test',heartbeat:1,kernel:'test',replicas:3,verifiedMiB:272};
+  const first=owner.create(profile);
+  const hardware=shape(raw);
+  assert.equal(first.hardware.id,hardware.id);
+  const query=new URLSearchParams({managed:'1',hardware:raw});
+  const args=cpuMemory(query,true);
+  assert.deepEqual(args,['-m','256M','-smp','1']);
+  assert.deepEqual(receipt(query,args),hardware);
+  assert.throws(()=>receipt(query,[...args,'-smp','2']));
+  assert.throws(()=>receipt(query,['-m','128M','-smp','1']));
+  assert.throws(()=>cpuMemory(new URLSearchParams('managed=1'),true));
+  assert.throws(()=>shape(JSON.stringify({...hardware,vcpus:2})));
+  assert.deepEqual(cpuMemory(new URLSearchParams(),false),['-m','64M','-smp','1']);
+  worker.emit('message',{...report,hardware});
+  assert.equal(owner.get().state,'ACTIVE');
+  await owner.stop();
+  const second=owner.create(profile);
+  assert.notEqual(second.hardware.id,hardware.id);
+  worker.emit('message',{...report,hardware});
+  assert.equal(owner.get().state,'ERROR');
+  assert.equal(owner.get().hardware,null);
+  console.log('GENESIS_LAUNCH_SETTINGS_PASSED');
+}
+testLaunchSettings().catch(e=>{console.error(e);process.exitCode=1;});

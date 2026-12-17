@@ -1,3 +1,4 @@
+import {cpuMemory,receipt} from './hardware.mjs';
 import {pair} from '/genesis-net/pair.mjs';
 import {guestHTTP} from '/genesis-ram/guest-http.mjs';
 // Real compiled QEMU acceptance test: in-process or actual loopback providers.
@@ -154,7 +155,7 @@ try {
   }));
   const options={
     pty:slave,
-    arguments:['-M','pc','-m',linuxMode?'256M':'64M','-smp','1','-accel','tcg,thread=multi,tb-size=64',
+    arguments:['-M','pc',...cpuMemory(params,linuxMode),'-accel','tcg,thread=multi,tb-size=64',
        '-display','none','-monitor','none','-serial',linuxMode?'file:/genesis-debug.log':'none','-parallel','none','-nic','none',
        '-no-reboot','-L','/rom','-boot','once=d',
        ...(!linuxMode?['-debugcon','file:/genesis-debug.log','-global','isa-debugcon.iobase=0xe9']:[]),
@@ -187,6 +188,7 @@ try {
   }
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   if(writableProbe)restoreDiskBridge=writableProbe.install();
+  if(params.get('managed')==='1')report.hardware=receipt(params,options.arguments);
   mod=await createQEMU(options);
   report.moduleReady=true;display();
   const deadline=performance.now()+(writableMode?2400000:linuxMode?600000:180000);

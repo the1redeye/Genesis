@@ -5,10 +5,10 @@ const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
-function launch(pair){
+function launch(pair,hardware){
   return fork(path.join(__dirname,'../smoke/browser-test.cjs'),
     ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])],
-    {stdio:['ignore','inherit','inherit','ipc']});
+    {env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']});
 }
 const {createPool}=require('../../genesis-pool/pool.cjs');
 // The built-in contributor shares the owner's lifetime. This fixed lab
@@ -57,8 +57,16 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
       if(e.message==='Insufficient capacity')error(503,'Genesis capacity unavailable');
       throw e;
     }
-    let child;
-    try{child=start(paired);}
+    let child,hardware;
+    try{
+      const allocation=capacity.describe(reservation);
+      const {vcpus,memoryMiB}=allocation.resources;
+      if(allocation.id!==reservation||allocation.capacity==='unavailable'||
+         vcpus!==profile.vcpus||memoryMiB!==profile.memoryMiB)
+        error(503,'Invalid Genesis allocation');
+      hardware=Object.freeze({id:reservation,vcpus,memoryMiB});
+      child=start(paired,hardware);
+    }
     catch(e){capacity.release(reservation);reservation=null;throw e;}
     worker=child;instance=record;
     exited=new Promise(resolve=>{
@@ -79,6 +87,10 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
         return;
       }
       if(!['BUILD','ACTIVE'].includes(record.state))return;
+      if(start===launch && (m?.hardware?.id!==hardware.id||
+         m.hardware.vcpus!==hardware.vcpus||m.hardware.memoryMiB!==hardware.memoryMiB)){
+        record.state='ERROR';child.send('stop');return;
+      }
       if(m?.stage!=='passed'||!m.bootId||(record.bootId&&record.bootId!==m.bootId)||
          !Number.isSafeInteger(m.heartbeat)||m.heartbeat<=record.heartbeat||
          m.replicas!==3||m.verifiedMiB!==272||!m.kernel){

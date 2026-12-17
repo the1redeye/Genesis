@@ -107,12 +107,19 @@ const server=http.createServer(async(req,res)=>{
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    if(stopping)return;
    if(paired)query.set('pair','1');
-   if(managed)query.set('managed','1');
+   let hardware;
+   if(managed){
+     const {shape}=await import('./hardware.mjs');
+     hardware=shape(process.env.GENESIS_HARDWARE);
+     query.set('managed','1');
+     query.set('hardware',JSON.stringify(hardware));
+   }
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
    const report=await page.evaluate(()=>window.genesisBootReport);
    fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
    assert.equal(report.stage,'passed',JSON.stringify(report));
+   if(managed)assert.deepEqual(report.hardware,hardware);
    assert.equal(report.booted,true);assert.equal(report.ptyReady,true);assert.equal(report.moduleReady,true);assert.equal(report.guestVcpus,1);assert.equal(report.tcgThreadMode,'multi');assert.equal(report.guestBootObserved,true);
    assert.equal(report.linuxBooted,linuxMode);
    if(linuxMode){
@@ -234,10 +241,11 @@ const server=http.createServer(async(req,res)=>{
      while(!stopping){
        const sample=await page.evaluate(()=>{
          const r=window.genesisBootReport;
-         return {bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
+         return {hardware:r.hardware,bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
            replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null};
        });
        assert.equal(sample.stage,'passed');
+       assert.deepEqual(sample.hardware,hardware);
        assert.equal(sample.bootId,report.bootId);
        assert.ok(sample.heartbeat>=last);
        if(sample.heartbeat>last&&process.connected)process.send(sample);
