@@ -20,12 +20,31 @@ async function local(pc,description){
   return pc.localDescription.toJSON();
 }
 function bindProvider(dc,stats){
-  const objects=new Map();
+  const objects=new Map(),slots=new Map();
   dc.binaryType='arraybuffer';
   let busy=0;
   dc.onmessage=async({data})=>{
     if(++busy>16){dc.close();return;}
     try{
+      if(data instanceof ArrayBuffer&&data.byteLength>=10){
+        const frame=new Uint8Array(data),op=frame[4];
+        if(op===3||op===4){
+          const count=frame[5],first=new DataView(data).getUint32(6);
+          check(count>=1&&count<=16&&first>=1&&first+count<=49152,'Slot range');
+          check(frame.length===10+(op===4?count*WIDTH:0),'Slot frame size');
+          const reply=new Uint8Array(5+count*WIDTH);
+          reply.set(frame.subarray(0,5));
+          for(let i=0;i<count;i++){
+            const offset=i*WIDTH;
+            if(op===4)slots.set(first+i,frame.slice(10+offset,10+offset+WIDTH));
+            const part=slots.get(first+i);check(part,'Unknown slot');
+            reply.set(part,5+offset);
+          }
+          stats[op===4?'slotWrites':'slotReads']+=count;
+          stats.slots=slots.size;
+          dc.send(reply);return;
+        }
+      }
       check(data instanceof ArrayBuffer&&(data.byteLength===HEADER||data.byteLength===HEADER+WIDTH),'Frame size');
       const view=new Uint8Array(data),op=view[4];
       const hash=Array.from(view.subarray(5,HEADER),x=>x.toString(16).padStart(2,'0')).join('');
@@ -50,7 +69,7 @@ function bindProvider(dc,stats){
   };
 }
 export async function answer(offer){
-  const pc=connection(),stats={objects:0,gets:0,puts:0};
+  const pc=connection(),stats={objects:0,gets:0,puts:0,slotReads:0,slotWrites:0};
   let channel;
   pc.ondatachannel=({channel:dc})=>{
     if(channel||dc.label!==label){dc.close();return;}
@@ -64,7 +83,7 @@ export async function answer(offer){
 async function connect(id,signal){
   const pc=connection(),dc=pc.createDataChannel(label,{ordered:true}),pending=new Map();
   dc.binaryType='arraybuffer';
-  const stats={id,gets:0,puts:0};
+  const stats={id,gets:0,puts:0,slotReads:0,slotWrites:0};
   let seq=0;
   function rejectAll(){
     for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('RTC peer closed'));}
@@ -80,6 +99,13 @@ async function connect(id,signal){
       if(data.byteLength===HEADER&&new Uint8Array(data).every((x,i)=>x===p.frame[i]))p.resolve(true);
       else p.resolve(false);
       return;
+    }
+    if(p.op===3||p.op===4){
+      if(data.byteLength!==5+p.count*WIDTH||new Uint8Array(data)[4]!==p.op){
+        p.reject(Error('Rejected RTC slot response'));return;
+      }
+      stats[p.op===4?'slotWrites':'slotReads']+=p.count;
+      p.resolve(new Uint8Array(data,5));return;
     }
     if(new Uint8Array(data)[4]!==p.op||data.byteLength!==(p.op?5:5+WIDTH)){
       p.reject(Error('Rejected RTC response'));return;
@@ -107,9 +133,22 @@ async function connect(id,signal){
     new DataView(frame.buffer).setUint32(0,n);frame[4]=op;
     frame.set(hash.match(/../g).map(x=>parseInt(x,16)),5);
     if(bytes)frame.set(bytes,HEADER);
+    return send(n,op,frame);
+  }
+  async function batch(first,count,bytes){
+    check(dc.readyState==='open'&&pending.size<16,'RTC unavailable');
+    check(Number.isInteger(first)&&Number.isInteger(count)&&first>=1&&count>=1&&count<=16&&first+count<=49152,'Slot range');
+    check(!bytes||(bytes instanceof Uint8Array&&bytes.length===count*WIDTH),'Slot length');
+    const op=bytes?4:3,n=++seq,frame=new Uint8Array(10+(bytes?.length||0));
+    const view=new DataView(frame.buffer);
+    view.setUint32(0,n);frame[4]=op;frame[5]=count;view.setUint32(6,first);
+    if(bytes)frame.set(bytes,10);
+    return send(n,op,frame,count);
+  }
+  function send(n,op,frame,count){
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{pending.delete(n);reject(Error('RTC reply timeout'));},5000);
-      pending.set(n,{resolve,reject,timer,op});
+      pending.set(n,{resolve,reject,timer,op,count});
       try{dc.send(frame);}catch(e){pending.delete(n);clearTimeout(timer);reject(e);}
     });
   }
@@ -118,7 +157,7 @@ async function connect(id,signal){
     await pc.setRemoteDescription(await signal(id,offer));
     await waitFor(dc,'open',()=>dc.readyState==='open');
     check(await ping(),'Connected peer did not answer nonce');
-    return {id,ping,get:h=>call(h),put:(h,b)=>call(h,b),stats,
+    return {id,sessionId:id,batch,ping,get:h=>call(h),put:(h,b)=>call(h,b),stats,
       async disconnected(){
         const observed=dc.readyState;
         check(!await ping(),'Closed session still responsive');
@@ -128,7 +167,7 @@ async function connect(id,signal){
   }catch(e){pc.close();throw e;}
 }
 export async function connectPool(ids,signal,drop){
-  check(ids.length===7&&new Set(ids).size===7,'Expected seven unique sessions');
+  check([7,9].includes(ids.length)&&new Set(ids).size===ids.length,'Expected seven or nine unique sessions');
   const results=await Promise.allSettled(ids.map(id=>connect(id,signal)));
   const peers=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
   const close=()=>peers.forEach(p=>p.close());

@@ -4,7 +4,7 @@ import {httpProvider} from '../genesis-storage/disk.mjs';
 const SIZE=192*1024*1024;
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
 export function swapBackend(config,kill,report,trigger="read"){
-  const peers=config.map(httpProvider);
+  const peers=config.map(p=>p.sessionId?p:httpProvider(p));
   const pager=createPager(peers.slice(0,5),SIZE/PAGE);
   const lossTest=config.length===9?{trigger,threshold:trigger==="write"?12288:4096,minimum:128,spares:config.slice(7),kill:()=>kill([2,3])}:null;
   const capacity=capacityStore([config[5],config[6],...config.slice(2,5)],report,lossTest);
@@ -46,7 +46,7 @@ export function swapBackend(config,kill,report,trigger="read"){
           if(n&&written.has(n)&&!state.lost.length){
             check(state.writtenPages===8,'Early page-in before full eviction');
             const killed=await kill([0,1]);
-            check(killed.length===2&&killed.every((pid,i)=>pid===config[i].pid),'Invalid swap process loss');
+            check(killed.length===2&&killed.every((pid,i)=>pid===(config[i].sessionId??config[i].pid)),'Invalid swap provider loss');
             state.lost=killed;
           }
           const page=await pager.read(n);

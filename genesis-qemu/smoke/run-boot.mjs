@@ -18,7 +18,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -136,7 +136,10 @@ try {
     report.writable=writableProbe.report;
     const {attachVolatileDevice}=await import('/storage/qemu/disk-mailbox.mjs');
     const {swapBackend}=await import('/genesis-ram/swap.mjs');
-    swap=swapBackend(await window.swapEndpoints(),window.loseSwapPeers,report,params.get('loss')==='write'?'write':'read');
+    const {connectPool}=await import('/genesis-rtc/transport.mjs');
+    swapPool=await connectPool(await window.swapRtcIds(),window.swapRtcSignal,window.swapRtcDrop);
+    swap=swapBackend(swapPool.peers,swapPool.kill,report,params.get('loss')==='write'?'write':'read');
+    report.swap.rtc=swapPool.stats;
     swapDevice=attachVolatileDevice(swap.size,swap.transfer);
   }
   // BIOS files only are copied to QEMU's virtual FS. The ISO itself is never
@@ -237,4 +240,4 @@ try {
   if(report.stage!=='passed')throw Error('QEMU guest proof or replica repair did not complete');
   display();
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}
+finally{swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}

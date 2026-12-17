@@ -2,7 +2,7 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const files=new Map(['genesis-rtc/peer.html','genesis-rtc/transport.mjs','genesis-ram/pages.mjs',
- 'genesis-ram/exercise.mjs','genesis-storage/disk.mjs'].map(f=>['/'+f,fs.readFileSync(path.join(__dirname,'..',f))]));
+ 'genesis-ram/exercise.mjs','genesis-ram/swap.mjs','genesis-ram/capacity.mjs','genesis-storage/disk.mjs'].map(f=>['/'+f,fs.readFileSync(path.join(__dirname,'..',f))]));
 let unexpected=0;
 const server=http.createServer((req,res)=>{
   if(!files.has(req.url)||req.method!=='GET'){
@@ -35,5 +35,31 @@ const server=http.createServer((req,res)=>{
     await pool.verify(result.stats,5);
     assert.equal(unexpected,0);assert.equal(result.proof.verifiedScans,2);
     console.log('GENESIS_RTC_RAM_PASSED',JSON.stringify(result));
+    await pool.close();
+    pool=await installPool(browser,owner,origin,'swapRtc');
+    const swap=await owner.evaluate(async()=>{
+      const {connectPool}=await import('./transport.mjs');
+      const {swapBackend}=await import('/genesis-ram/swap.mjs');
+      const pool=await connectPool(await swapRtcIds(),swapRtcSignal,swapRtcDrop);
+      const report={},backend=swapBackend(pool.peers,pool.kill,report);
+      const random=n=>crypto.getRandomValues(new Uint8Array(n));
+      const write=(n,b)=>backend.transfer('write',4096*n,b.length,b);
+      async function verify(n,b){
+        const data=await backend.transfer('read',4096*n,b.length);
+        if(!data.every((x,i)=>x===b[i]))throw Error('Swap byte mismatch');
+      }
+      const small=random(32768);
+      await write(0,random(4096));await write(1,small);await verify(1,small);
+      const batches=Array.from({length:256},()=>random(65536));
+      for(const [i,data] of batches.entries())await write(1+i*16,data);
+      for(const [i,data] of batches.entries())await verify(1+i*16,data);
+      // Synthetic markers only for this browser transport regression.
+      await backend.verify('GENESIS_SWAP_ACTIVE\nGENESIS_SWAP_NONRESIDENT pages=8\nGENESIS_SWAP_RECOVERED pages=8 faults=1\n');
+      pool.close();return {stats:pool.stats,capacity:report.capacity};
+    });
+    await pool.verify(swap.stats);
+    assert.equal(swap.capacity.verifiedWithSpares,4096);
+    assert.equal(unexpected,0);
+    console.log('GENESIS_RTC_SWAP_PREFLIGHT_PASSED',JSON.stringify(swap.capacity));
   }finally{await pool?.close();await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -20,8 +20,18 @@ Run from genesis-qemu after installing the workflow's Playwright and Chromium:
 
 In the Linux write-loss workflow boot, the eight cooperative pinned pages
 also use this transport. QEMU pauses access to those test pages through
-the guest handshake. The 272 MiB pressure workload still uses the separate
-HTTP swap peers. The read-loss boot retains the process-based RAM control.
+the guest handshake. The read-loss boot retains the process-based
+control for those eight pages.
+
+Both Linux boots use a separate pool of nine WebRTC sessions for the
+entire 192 MiB swap device. After the initial eight-page eviction and
+repair, mutable slots carry the 272 MiB workload's swap traffic. Each
+channel handles up to 16 shards per batch with a readback on writes.
+The second pair of sessions closes just before a selected read or write.
+The owner checks reconstructed page hashes and reads repaired slots
+through both replacements. The harness compares per-session counters.
+The standalone swap check uses synthetic guest markers and 4,096 slots.
+Only the QEMU tests require actual Linux page faults and guest verification.
 
 These are independent sessions within one Chromium instance on one host.
 No STUN/TURN service, public signalling, persistent enrollment or physical

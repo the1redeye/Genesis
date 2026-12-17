@@ -119,7 +119,7 @@ jobs:
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers
-      - name: Verify 272 MiB on a 256 MiB Linux guest during two active swap provider failures and repair
+      - name: Verify 272 MiB on a 256 MiB Linux guest with WebRTC swap read loss and repair
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers --writable-disk
       - name: Verify active swap write loss and live Linux RAM recovery over WebRTC

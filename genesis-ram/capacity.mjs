@@ -2,17 +2,21 @@ import {encode,decode,PAGE,WIDTH} from './pages.mjs';
 import {sha256} from '../genesis-storage/disk.mjs';
 const require=(v,m)=>{if(!v)throw Error(m);};
 const MiB=1024*1024;
+const identity=p=>p.sessionId??p.pid;
 async function request(peer,first,count,payload){
+  const bytes=peer.sessionId?await peer.batch(first,count,payload):await httpBatch(peer,first,count,payload);
+  require(bytes.length===count*WIDTH,'Truncated RAM batch');
+  if(payload)require(bytes.every((x,i)=>x===payload[i]),'Wrong RAM batch readback');
+  return bytes;
+}
+async function httpBatch(peer,first,count,payload){
   const body=new Uint8Array(6+(payload?.length||0));
   body[0]=payload?1:0;body[1]=count;new DataView(body.buffer).setUint32(2,first,true);
   if(payload)body.set(payload,6);
   const response=await fetch(peer.url+'/slots',{method:'POST',body,
     headers:{Authorization:'Bearer '+peer.token},signal:AbortSignal.timeout(8000)});
   require(response.ok&&Number(response.headers.get('content-length'))===count*WIDTH,'Bad RAM batch response');
-  const bytes=new Uint8Array(await response.arrayBuffer());
-  require(bytes.length===count*WIDTH,'Truncated RAM batch');
-  if(payload)require(bytes.every((x,i)=>x===payload[i]),'Wrong RAM batch readback');
-  return bytes;
+  return new Uint8Array(await response.arrayBuffer());
 }
 export function capacityStore(peers,report,lossTest=null){
   require(peers.length===5&&new Set(peers.map(p=>p.id)).size===5,'Five active peers required');
@@ -27,10 +31,10 @@ export function capacityStore(peers,report,lossTest=null){
     verifiedWithSpares:0,readsAfterLoss:0,writesAfterLoss:0});
   async function inject(){
     const next=lossTest.spares;
-    require(next.length===2&&new Set([...peers,...next].map(p=>p.pid)).size===7,'Need independent replacement processes');
+    require(next.length===2&&new Set([...peers,...next].map(identity)).size===7,'Need independent replacement providers');
     const lost=await lossTest.kill();
-    require(lost.length===2&&lost.every((pid,i)=>pid===peers[replacements[i]].pid),'Wrong capacity processes lost');
-    state.lost=lost;state.spares=next.map(p=>p.pid);
+    require(lost.length===2&&lost.every((pid,i)=>pid===identity(peers[replacements[i]])),'Wrong capacity providers lost');
+    state.lost=lost;state.spares=next.map(identity);
     state.slotsAtLoss=hashes.size;state.readsAtLoss=state.gets;
     state.writesAtLoss=state.puts;state.trigger=lossTest.trigger||'read';
     queue=[...hashes.keys()].sort((a,b)=>a-b);

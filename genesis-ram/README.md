@@ -95,10 +95,10 @@ RAM, distribute CPU execution or provide durable swap across restarts.
 
 ## Active paging failure and repair
 
-The Linux swap harness starts nine processes, five active and four spares
+The Linux swap harness starts nine WebRTC sessions, five active and four spares
 for the two loss events. At the first capacity read after 4,096 distinct
-slots are populated, the test kills two active processes and waits for
-their exits before serving the request. The first 128 distinct degraded
+slots are populated, the test closes two active browser contexts and checks
+that their channels no longer respond before serving the request. The first 128 distinct degraded
 slots must be read from the three surviving shards. Repair runs in bounded
 batches during subsequent reads, with a serialized final sweep once the
 guest has verified and released the allocation. A fresh three-shard
