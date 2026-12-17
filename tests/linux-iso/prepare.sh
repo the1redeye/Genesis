@@ -67,6 +67,9 @@ LDLINUX=/usr/lib/syslinux/modules/bios/ldlinux.c32
 [[ -s "$ISOLINUX" && -s "$LDLINUX" ]] || { echo "Install isolinux and syslinux-common" >&2; exit 1; }
 cp "$ISOLINUX" "$TMP/tree/isolinux/isolinux.bin"
 cp "$LDLINUX" "$TMP/tree/isolinux/ldlinux.c32"
+# Keep informational kernel output (including asynchronous RNG startup)
+# off the serial stream shared with strict PID 1 sequence markers.
+# Warnings and higher priorities remain on the console.
 cat > "$TMP/tree/isolinux/isolinux.cfg" <<'CFG'
 SERIAL 0 115200
 DEFAULT genesis
@@ -75,7 +78,7 @@ TIMEOUT 1
 
 LABEL genesis
   KERNEL /boot/vmlinuz64
-  APPEND initrd=/boot/genesis-initrd.gz console=ttyS0,115200n8 rdinit=/genesis-probe-init panic=-1
+  APPEND initrd=/boot/genesis-initrd.gz console=ttyS0,115200n8 rdinit=/genesis-probe-init panic=-1 loglevel=5
 CFG
 
 # Build and inspect the ISO in a fresh staging directory; don't advertise
