@@ -1,93 +1,88 @@
-// Two independently booted QEMU owners. IPC handles signalling, commands
-// and assertions only. TCP traffic goes directly over a WebRTC data channel.
 const assert=require('node:assert/strict');
-const {fork}=require('node:child_process');
-const path=require('node:path');
-const {randomBytes}=require('node:crypto');
+const {chromium}=require('playwright');
+const {listen}=require('./service.cjs');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-function start(role){
-  const child=fork(path.join(__dirname,'../smoke/browser-test.cjs'),
-    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed','--pair'],
-    {stdio:['ignore','inherit','inherit','ipc']});
-  let sample,error,seq=0,closing=false;
-  const pending=new Map();
-  const done=new Promise(resolve=>child.once('close',code=>{
-    if(!closing)error=Error(role+' owner exited '+code);
-    for(const {reject} of pending.values())reject(Error(role+' closed'));
-    resolve(code);
-  }));
-  child.on('message',m=>{
-    if(m.type==='pair'){
-      const entry=pending.get(m.key);
-      if(entry){pending.delete(m.key);m.error?entry.reject(Error(m.error)):entry.resolve(m.value);}
-    }else if(m.stage==='passed'){
-      if(sample&&(m.bootId!==sample.bootId||m.heartbeat<=sample.heartbeat))error=Error('Guest restarted');
-      if(!sample)console.log('GENESIS_PAIR_BOOT',role,m.bootId,m.heartbeat);
-      sample=m;
-    }
-  });
-  return {sample(){if(error)throw error;return sample;},
-    rpc(action,arg){
-      if(error)throw error;
-      const key=++seq;
-      return new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>{pending.delete(key);reject(Error(role+' timed out '+action));},25000);
-        pending.set(key,{resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});
-        child.send({type:'pair',key,action,arg});
-      });
-    },
-    async stop(){closing=true;if(child.connected)child.send('stop');return done;}
-  };
-}
-async function until(fn,timeout){
-  const end=Date.now()+timeout;
-  while(!await fn()){
-    if(Date.now()>end)throw Error('Deadline expired');
-    await wait(300);
-  }
-}
 (async()=>{
-  // Stagger memory pressure on the single CI runner. Keep the server
-  // alive and require its heartbeat to advance during client startup.
-  const server=start('server'),guests=[server];
+  const service=await listen();
+  let browser;
+  async function call(path='',method='GET',expected=200){
+    const response=await fetch(service.origin+'/v1/fleet'+path,{method,headers:service.headers});
+    const data=await response.json();
+    assert.equal(response.status,expected,JSON.stringify(data));
+    return data;
+  }
+  async function until(test,timeout=60000){
+    const end=Date.now()+timeout;
+    do{
+      const fleet=await call();
+      assert.ok(fleet.state!=='ERROR'&&!fleet.instances.some(vm=>vm?.state==='ERROR'),JSON.stringify(fleet));
+      if(test(fleet))return fleet;
+      await wait(500);
+    }while(Date.now()<end);
+    throw Error(JSON.stringify(await call()));
+  }
+  async function open(){
+    const viewer=await browser.newPage({viewport:{width:390,height:844}});
+    await viewer.goto(service.url);
+    return viewer;
+  }
   try{
-    await until(()=>server.sample(),2520000);
-    const initial=server.sample().heartbeat;
-    const client=start('client');guests.push(client);
-    await until(()=>server.sample()&&client.sample(),2520000);
-    assert.ok(server.sample().heartbeat>initial);
-    const before=guests.map(g=>g.sample());
+    browser=await chromium.launch({headless:true});
+    const first=await open();
+    await first.click('#create');
+    await until(f=>f.instances[0]?.state==='BUILD');
+    await call('/client','POST',409);
+    await first.close();
+    const initial=(await until(f=>f.canAdd,2520000)).instances[0];
+    console.log('GENESIS_PAIR_BOOT server',initial.bootId,initial.heartbeat);
+    const second=await open();
+    await second.click('#add');
+    await until(f=>f.instances[1]?.state==='BUILD');
+    await second.close();
+    await call('/client','POST',409);
+    const before=(await until(f=>f.state==='CONNECTED',2520000)).instances;
+    console.log('GENESIS_PAIR_BOOT client',before[1].bootId,before[1].heartbeat);
+    assert.equal(before[0].bootId,initial.bootId);
+    assert.ok(before[0].heartbeat>initial.heartbeat);
     assert.notEqual(before[0].bootId,before[1].bootId);
-    const offer=await server.rpc('setup');
-    const answer=await client.rpc('setup',offer);
-    await server.rpc('accept',answer);
-    let tag,results;
-    for(const count of [1,2]){
-      const nonce=randomBytes(16).toString('hex');
-      await client.rpc('get',nonce);
-      await until(async()=>{
-        results=await Promise.all(guests.map(g=>g.rpc('inspect')));
-        for(const s of results)assert.ok(!s.error,JSON.stringify(s));
-        return results.every(s=>s.requests===count);
-      },30000);
-      const [served,received]=results;
-      assert.equal(served.address,'10.78.0.1');assert.equal(received.address,'10.78.0.2');
-      assert.equal(served.html,received.html);
-      const match=received.html.match(/<p>([a-f0-9]{16})<\/p>$/);
-      assert.ok(match);
-      tag??=match[1];
-      assert.equal(received.html,'<!doctype html><title>Genesis</title><h1>Linux at 10.78.0.1</h1><p>'+nonce+'</p><p>'+count+'</p><p>'+tag+'</p>');
-      console.log('GENESIS_PAIR_HTTP',count,received.html);
+    assert.deepEqual(before.map(v=>v.address),['10.78.0.1','10.78.0.2']);
+    const third=await open();
+    await third.click('#fetch');
+    await third.waitForFunction(()=>document.querySelector('#result').textContent.includes('request 1'),null,{timeout:60000});
+    const one=(await call()).proof;
+    assert.equal(await third.textContent('#page'),one.html);
+    await third.close();
+    assert.equal(browser.contexts().length,0);
+    const two=await call('/fetch','POST');
+    assert.equal(two.count,2);
+    assert.equal(two.tag,one.tag);
+    assert.notEqual(two.html,one.html);
+    for(const proof of [one,two]){
+      console.log('GENESIS_PAIR_HTTP',proof.count,proof.html);
+      proof.peers.forEach((p,i)=>{
+        assert.equal(p.address,before[i].address);
+        assert.ok(p.tx>0&&p.tx===proof.peers[1-i].rx);
+      });
     }
-    await until(()=>guests.every((g,i)=>g.sample().heartbeat>=before[i].heartbeat+3),60000);
-    await until(async()=>{
-      results=await Promise.all(guests.map(g=>g.rpc('inspect')));
-      return results.every((s,i)=>!s.error&&s.state==='open'&&s.tx>0&&s.tx===results[1-i].rx);
-    },10000);
-    console.log('GENESIS_VM_TO_VM_HTTP_PASSED',JSON.stringify(guests.map((g,i)=>({
-      ...results[i],html:undefined,bootId:g.sample().bootId,before:before[i].heartbeat,after:g.sample().heartbeat}))));
+    const after=(await until(f=>f.instances.every((vm,i)=>vm.heartbeat>=before[i].heartbeat+3))).instances;
+    after.forEach((vm,i)=>assert.equal(vm.bootId,before[i].bootId));
+    const last=await open();
+    await last.waitForFunction(()=>document.querySelector('#result').textContent.includes('request 2'));
+    assert.equal(await last.textContent('#page'),two.html);
+    assert.equal(await last.textContent('#id'),before[0].id);
+    assert.equal(await last.textContent('#client-id'),before[1].id);
+    last.once('dialog',d=>d.accept());
+    await last.click('#remove');
+    const stopped=await until(f=>f.instances[1].state==='STOPPED');
+    assert.equal(stopped.state,'OFFLINE');
+    assert.equal(stopped.proof,null);
+    await call('/fetch','POST',409);
+    const survivor=await until(f=>f.instances[0].heartbeat>stopped.instances[0].heartbeat);
+    assert.equal(survivor.instances[0].bootId,initial.bootId);
+    console.log('GENESIS_VM_TO_VM_HTTP_PASSED',JSON.stringify(after.map((vm,i)=>({
+      ...two.peers[i],bootId:vm.bootId,before:before[i].heartbeat,after:vm.heartbeat}))));
   }finally{
-    const codes=await Promise.all(guests.map(g=>g.stop()));
-    if(codes.some(Boolean))process.exitCode=1;
+    await browser?.close();
+    await service.close();
   }
 })().catch(e=>{console.error(e);process.exitCode=1;});

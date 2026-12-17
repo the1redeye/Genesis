@@ -58,3 +58,53 @@ const {controller,profile,listen}=require('./service.cjs');
     console.log('GENESIS_PROVISIONING_API_PASSED');
   }finally{await service.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+async function testFleet(){
+  const {fleet}=require('./service.cjs');
+  const children=[];
+  let requests=0,html='';
+  function slot(i){
+    return controller(()=>{
+      const child=children[i]=new EventEmitter();
+      child.connected=true;
+      child.send=m=>{
+        if(m==='stop')return setImmediate(()=>child.emit('close'));
+        if(m.action==='get'){
+          requests++;
+          html='<!doctype html><title>Genesis</title><h1>Linux at 10.78.0.1</h1><p>'+m.arg+'</p><p>'+requests+'</p><p>0123456789abcdef</p>';
+        }
+        const value=m.action==='inspect'?{address:'10.78.0.'+(i+1),requests,state:'open',
+          html,tx:requests*100,rx:requests*100}:m.action;
+        queueMicrotask(()=>child.emit('message',{type:'pair',key:m.key,value}));
+      };
+      return child;
+    });
+  }
+  const manager=fleet(slot(0),slot(1));
+  function boot(i){
+    children[i].emit('message',{stage:'passed',heartbeat:1,kernel:'fixture',
+      bootId:'boot'+i,replicas:3,verifiedMiB:272});
+  }
+  const a=manager.create(profile);
+  assert.throws(()=>manager.add(profile),{status:409});
+  boot(0);
+  const b=manager.add(profile);
+  boot(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(manager.snapshot().state,'CONNECTED');
+  const request=manager.fetchPage();
+  await assert.rejects(manager.fetchPage(),{status:429});
+  assert.equal((await request).count,1);
+  assert.equal((await manager.fetchPage()).count,2);
+  await manager.stop(a.id);
+  assert.equal(manager.get(b.id).state,'ACTIVE');
+  assert.equal(manager.snapshot().proof,null);
+  await assert.rejects(manager.fetchPage(),{status:409});
+  assert.throws(()=>manager.create(profile),{status:409});
+  await manager.stop();
+  manager.create(profile);
+  assert.throws(()=>manager.stop(a.id),{status:404});
+  await manager.stop();
+  console.log('GENESIS_FLEET_PASSED');
+}
+testFleet().catch(e=>{console.error(e);process.exitCode=1;});

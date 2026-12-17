@@ -5,12 +5,33 @@ const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
-function launch(){
+function launch(pair){
   return fork(path.join(__dirname,'../smoke/browser-test.cjs'),
-    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed'],
+    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])],
     {stdio:['ignore','inherit','inherit','ipc']});
 }
-function controller(start=launch){
+function controller(start=launch,paired=false){
+  let onActive=()=>{};
+  const calls=new Map();
+  function cancel(){
+    for(const finish of calls.values())finish({error:'Owner stopped'});
+  }
+  async function rpc(id,action,arg){
+    if(get(id).state!=='ACTIVE'||!worker?.connected)error(503,'Guest unavailable');
+    const key=randomUUID();
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>finish({error:'Guest timeout'}),25000);
+      function finish(m){
+        if(!calls.delete(key))return;
+        clearTimeout(timer);
+        if(m.error)reject(Object.assign(Error(m.error),{status:502}));
+        else resolve(m.value);
+      }
+      calls.set(key,finish);
+      try{worker.send({type:'pair',key,action,arg},err=>{if(err)finish({error:err.message});});}
+      catch(e){finish({error:e.message});}
+    });
+  }
   let pending=null;
   let instance=null,worker=null,exited=Promise.resolve(),last=0;
   const view=()=>instance&&{...instance};
@@ -20,17 +41,19 @@ function controller(start=launch){
       error(422,'Only the tested Linux profile is available');
     if(worker)error(409,'The VM slot is occupied');
     const record={id:randomUUID(),name,created:new Date().toISOString(),...profile,state:'BUILD',heartbeat:0,bootId:null};
-    const child=start();
+    const child=start(paired);
     worker=child;instance=record;
     exited=new Promise(resolve=>{
       child.once('close',()=>{
-        pending?.finish(null);
+        pending?.finish(null);cancel();
         record.state=record.state==='STOPPING'?'STOPPED':'ERROR';
         worker=null;resolve();
       });
     });
     child.on('error',()=>{if(record.state!=='STOPPING')record.state='ERROR';});
     child.on('message',m=>{
+      if(worker!==child)return;
+      if(m?.type==='pair'){calls.get(m.key)?.(m);return;}
       if(m?.type==='http'||m?.type==='network'){
         if(worker===child&&pending?.type===m.type&&pending.challenge===m.challenge)pending.finish(m.body);
         return;
@@ -44,6 +67,7 @@ function controller(start=launch){
       last=Date.now();
       Object.assign(record,{state:'ACTIVE',heartbeat:m.heartbeat,bootId:m.bootId,
         kernel:m.kernel,replicas:m.replicas,verifiedMiB:m.verifiedMiB});
+      onActive();
     });
     return view();
   }
@@ -83,7 +107,7 @@ function controller(start=launch){
   async function stop(id){
     get(id);
     if(worker&&instance.state!=='STOPPING'){
-      instance.state='STOPPING';pending?.finish(null);
+      instance.state='STOPPING';pending?.finish(null);cancel();
       if(worker.connected)worker.send('stop');
     }
     const record=instance;
@@ -91,9 +115,10 @@ function controller(start=launch){
     await exited;
     return record&&{...record};
   }
-  return {get,create,stop,health};
+  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;}};
 }
-async function listen(manager=controller()){
+const {fleet}=require('./fleet.cjs');
+async function listen(manager=fleet(controller(launch,true),controller(launch,true))){
   const secret=randomBytes(32).toString('hex');
   const html=readFileSync(path.join(__dirname,'index.html'));
   const js=readFileSync(path.join(__dirname,'viewer.js'));
@@ -112,6 +137,12 @@ async function listen(manager=controller()){
       if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
       if(/^\/v2\.1(?:\/|$)/.test(req.url))return await handleCompute(req,res);
       if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      if(req.url==='/v1/fleet'&&req.method==='GET')
+        return send(200,manager.snapshot?.()||{instances:[manager.get()],state:'SINGLE'});
+      if(manager.snapshot&&req.method==='POST'){
+        if(req.url==='/v1/fleet/client')return send(202,manager.add(profile));
+        if(req.url==='/v1/fleet/fetch')return send(200,await manager.fetchPage());
+      }
       const net=req.url.match(/^\/v1\/instances\/([a-f0-9-]{36})\/network-check$/);
       if(net&&req.method==='POST')return send(200,await manager.health(net[1],'network'));
       const health=req.url.match(/^\/v1\/instances\/([a-f0-9-]{36})\/health$/);
@@ -136,7 +167,7 @@ async function listen(manager=controller()){
   return {origin,url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     async close(){server.close();server.closeAllConnections();await manager.stop();}};
 }
-module.exports={listen,controller,profile};
+module.exports={listen,controller,profile,fleet};
 if(require.main===module)listen().then(service=>{
   console.log('Private Genesis management link',service.url);
   process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());

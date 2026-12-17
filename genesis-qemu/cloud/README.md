@@ -1,6 +1,6 @@
 # Genesis local instance service
 
-The service owns one volatile Linux instance. Start it from the genesis-qemu
+The service owns up to two volatile Linux instances. Start it from the genesis-qemu
 directory with Node 22 after following the repository's QEMU build workflow
 through preparation and native verification of the writable Linux fixture.
 The same Playwright, Chromium, xterm and xterm-pty dependencies are required.
@@ -12,7 +12,7 @@ node cloud/service.cjs
 Open the private loopback link printed by the process. Save the link privately
 for reconnecting. The viewer removes its secret from the address bar. A page
 reload without the original link will require reopening the link. The token
-grants management of the entire lab instance. Do not expose either the
+grants management of both lab instances. Do not expose either the
 management service or the internal test fixture servers to a network.
 
 Select **Start instance**. The service forks a separate browser QEMU owner.
@@ -22,14 +22,14 @@ memory checks. Allow several minutes. ACTIVE requires the verified Linux
 guest and fresh serial heartbeats. The dashboard shows status and telemetry,
 without a guest shell. Close the page and reopen the link to observe the same
 instance. Stop and discard destroys the VM, including the lab disk. Ctrl+C
-stops the service and its owner.
+stops the service and both owners.
 
 ## Local API
 
 Use the printed origin and send the link fragment as a bearer token.
-The service keeps only the current instance record. It accepts one fixed
+The service keeps one record per slot. It accepts one fixed
 profile and rejects extra fields. The [OpenStackClient adapter](../../genesis-openstack/README.md) shares
-this instance slot and exposes a limited Compute API at /v2.1.
+the primary instance slot and exposes a limited Compute API at /v2.1.
 
 | Request | Result |
 | --- | --- |
@@ -94,7 +94,7 @@ traffic. It does not limit total device bandwidth.
 ## Two-guest web test
 
 From genesis-qemu with the verified writable image and QEMU build installed,
-run `node cloud/test-pair.cjs`. This standalone lab starts two independent
+run `node cloud/test-pair.cjs`. The dashboard test starts two independent
 browser owners with separate Linux guests, disk providers and swap pools.
 Both must pass the existing recovery checks before pairing. A second TUN
 interface, gen1, connects the client at 10.78.0.2 to TCP port 8082 on the
@@ -108,5 +108,22 @@ both ends, the server tag and counters, byte totals and guest heartbeats.
 The harness exchanges SDP, test commands and observations. It never relays
 the TCP packets. Both VMs are discarded when the test completes.
 
-This is a fixed pair on one host. The dashboard and OpenStack adapter still
-manage a single slot. The private route has no DNS or Internet gateway.
+## Managing the pair
+
+Once the first instance is ACTIVE, select **Start client VM**. Serial startup
+avoids simultaneous swap pressure. Each slot reserves a fixed private address.
+The service configures gen1 and negotiates WebRTC after both boots, even
+with the viewer closed. Wait for CONNECTED and select **Fetch webpage from
+server**. The client requests a fresh page and the dashboard displays the
+verified response as text. Reopen the original link to see the latest result.
+
+- GET /v1/fleet returns both slots, route state and the latest proof.
+- POST /v1/fleet/client starts the fixed client profile once per pair.
+- POST /v1/fleet/fetch requests a page from the fixed peer only.
+- DELETE /v1/instances/{id} discards either guest. Its peer continues running.
+
+All operations require the same bearer token. The original collection endpoint
+and Compute adapter still target the primary. This is a fixed pair on one
+host with no DNS or Internet gateway. After pairing, stop both guests before
+building a new pair. CONNECTED reports successful setup and fresh guest
+heartbeats. Fetch a page to verify current end-to-end connectivity.

@@ -1,17 +1,37 @@
 const el=id=>document.getElementById(id);
 const token=location.hash.slice(1);
 history.replaceState(null,'','/');
-let current,busy=false;
-async function refresh(method='GET'){
-  if(busy)return;
-  busy=true;
+let current,client,version=0,changing=false;
+const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
+async function request(path,method='GET',body){
+  const response=await fetch('/v1/'+path,{method,headers,body});
+  const data=await response.json();
+  if(!response.ok)throw Error(response.status===401?'Open the private link from the host.':data.error||'Request failed');
+  return data;
+}
+async function refresh(){
+  const ticket=++version;
   try{
-    const response=await fetch('/v1/instances'+(method==='DELETE'?'/'+current.id:''),{
-      method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:method==='POST'?JSON.stringify({image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256}):undefined});
-    if(!response.ok)throw Error(response.status===401?'Open the private link from the host.':'Request failed ('+response.status+')');
+    const fleet=await request('fleet');
+    if(ticket!==version)return;
     const previous=current?.id;
-    current=await response.json();
+    [current,client]=fleet.instances;
+    el('pair').hidden=fleet.state==='SINGLE';
+    el('address').textContent=current?.address||'—';
+    el('client-address').textContent=client?.address||'—';
+    el('client-state').textContent=client?.state||'READY';
+    el('client-id').textContent=client?.id||'';
+    el('client-beat').textContent=client?.heartbeat||'—';
+    el('route').textContent=fleet.state;
+    el('add').hidden=!fleet.canAdd;
+    el('remove').hidden=!client||['STOPPED','STOPPING'].includes(client.state);
+    el('fetch').hidden=fleet.state!=='CONNECTED';
+    el('hint').textContent=({WAITING:fleet.canAdd?'The server is ready. Start a second Linux VM to connect automatically.':client?.state==='BUILD'?'Booting the client…':'Start the server first.',
+      CONNECTING:'Connecting the guests…',CONNECTED:'The client can request a page from 10.78.0.1 on port 8082.',
+      ERROR:'Connection failed. Stop both guests to reset.',OFFLINE:'Route offline. Stop both guests before starting a new pair.'})[fleet.state]||'';
+    el('result').textContent=fleet.proof?'HTTP 200 · request '+fleet.proof.count+' · '+fleet.proof.peers[1].rx+' bytes received in total':'';
+    el('details').hidden=!fleet.proof;
+    el('page').textContent=fleet.proof?.html||'';
     if(previous!==current?.id||current?.state!=='ACTIVE')el('response').hidden=true;
     el('check').hidden=current?.state!=='ACTIVE';
     el('network').hidden=current?.state!=='ACTIVE';
@@ -25,16 +45,38 @@ async function refresh(method='GET'){
     el('work').textContent=current?.verifiedMiB?current.verifiedMiB+' MiB':'—';
     el('note').textContent=({BUILD:'Booting Linux and testing provider loss. This can take several minutes.',STALE:'No fresh heartbeat. Check the host.',ERROR:'Guest verification failed. Discard the instance to retry.'})[state]||'';
     el('create').hidden=!['READY','STOPPED'].includes(state);
-    el('create').disabled=false;
+    el('create').disabled=fleet.canStart===false||changing;
     el('stop').hidden=!['ACTIVE','BUILD','STALE','ERROR'].includes(state);
   }catch(e){
+    if(ticket!==version)return;
+    el('pair').hidden=true;
     el('network').hidden=true;el('net-result').hidden=true;
     el('check').hidden=true;el('response').hidden=true;el('state').textContent='OFFLINE';el('note').textContent=e.message;
     el('create').disabled=true;el('stop').hidden=true;
-  }finally{busy=false;}
+  }
 }
-el('create').onclick=()=>refresh('POST');
-el('stop').onclick=()=>{if(confirm('Stop this VM and discard its disk and memory?'))refresh('DELETE');};
+async function change(path,method='POST',body){
+  if(changing)return;
+  changing=true;
+  const buttons=['create','stop','add','remove','fetch'].map(el);
+  buttons.forEach(b=>b.disabled=true);
+  el('problem').textContent='';
+  try{await request(path,method,body);}
+  catch(e){el('problem').textContent=e.message;}
+  finally{
+    changing=false;
+    buttons.forEach(b=>b.disabled=false);
+    await refresh();
+  }
+}
+el('create').onclick=()=>change('instances','POST',JSON.stringify({image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256}));
+function discard(vm){
+  if(confirm('Stop this VM and discard its disk and memory?'))change('instances/'+vm.id,'DELETE');
+}
+el('stop').onclick=()=>discard(current);
+el('remove').onclick=()=>discard(client);
+el('add').onclick=()=>change('fleet/client');
+el('fetch').onclick=()=>change('fleet/fetch');
 refresh();setInterval(()=>refresh(),1500);
 
 el('check').onclick=async()=>{
