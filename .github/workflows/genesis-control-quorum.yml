@@ -22,6 +22,8 @@ jobs:
           node-version: '22'
       - name: Verify signed quorum selection, competing writes, process losses and fresh-client recovery
         run: node genesis-control/test-quorum.mjs
+      - name: Verify recoverable multi-ballot consensus across split votes, process loss and repair
+        run: node genesis-control/test-ballot.mjs
       - name: Logs only
         if: always()
         run: echo "Test signing keys and disk objects exist in temporary runner directories only."

@@ -61,3 +61,45 @@ generation through the three remaining voters.
   integrate a safe head publication/recovery contract and then add genuine
   fault-tolerant membership and fencing. No workflow artifacts or key files
   are persisted; only test logs are retained.
+
+## Recoverable multi-ballot successor
+
+The original one-vote prototype remains as a regression test. The new
+`ballot.mjs` / `ballot-voter.mjs` pair implements a per-generation
+two-phase Paxos-style protocol for the same immutable receipt format,
+with a separate signature domain. Each acceptor persists its highest
+promised ballot and its last accepted value atomically before responding.
+An honest new proposer must collect three promises and adopt the
+highest previously accepted value, even if it differs from its own
+candidate. Every decision requires three distinct Ed25519 signatures
+on the *same* ballot and proposal. Published decisions are durable on
+three acceptors before acknowledgement.
+
+```sh
+node genesis-control/test-ballot.mjs
+```
+
+The acceptance test deliberately leaves two minority ballots (2, 2, 1),
+restarts an acceptor without resetting its state, rejects an old ballot,
+and resolves the split with a higher ballot. It also chooses a later
+generation on three acceptors without publishing a certificate, kills
+two of those acceptors and two storage replicas, and starts a new
+client without the abandoned proposer's receipt, certificate or identity.
+The one intersecting accepted record lets the fresh proposer safely
+choose the same version in a new ballot. The client reads its exact
+4096-byte payload from the sole surviving storage replica. Two available
+metadata voters cannot choose; three can choose another generation
+after replica repair.
+
+This is a fixed-membership crash-fault test, not production Multi-Paxos
+or Byzantine consensus. A stable honest proposer must eventually be able
+to communicate with a majority; concurrent repeated contention can
+exhaust bounded retries. Acceptor directories must not be shared by
+multiple live processes or rolled back. Authentication is a lab bearer
+token over loopback HTTP; membership changes, authenticated peer
+enrollment, transport security, fencing of VM execution, independent
+verification of data placement by voters, and QEMU integration remain
+unimplemented. An uncertain operation must be recovered, not assumed
+to have failed. The `head` helper reads published certificates, and the
+fresh recovery client additionally resolves the next accepted slot.
+Neither protocol makes a VM's CPU or RAM distributed.
