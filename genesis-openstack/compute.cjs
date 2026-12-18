@@ -1,13 +1,13 @@
 // Single-project loopback adapter. The same manager owns dashboard and CLI requests.
 const image={id:'f5119bb5-c879-4b16-a3b5-fd8c6234d608',name:'genesis-linux-x86_64',status:'active',disk_format:'iso',visibility:'private',min_ram:256,min_disk:0};
 const flavor={id:'1',name:'genesis.tiny',ram:256,vcpus:1,disk:0,swap:0,ephemeral:0,'os-flavor-access:is_public':true};
-function compute(manager,profile,origin,token,trace=false){
+function compute(manager,profile,origin,token,trace=false,projectId){
   const base=origin+'/v2.1';
   const links=path=>[{rel:'self',href:base+path}];
   const version={id:'v2.1',status:'CURRENT',min_version:'2.1',version:'2.1',links:links('/')};
   function server(vm){
     const status=({STALE:'UNKNOWN',STOPPING:'DELETING'})[vm.state]||vm.state;
-    return {id:vm.id,name:vm.name||'genesis',status,links:links('/servers/'+vm.id),
+    return {id:vm.id,tenant_id:projectId,name:vm.name||'genesis',status,links:links('/servers/'+vm.id),
       image:{id:image.id,links:links('/images/'+image.id)},flavor:{id:flavor.id,links:links('/flavors/'+flavor.id)},
       addresses:{},security_groups:[],metadata:{},created:vm.created,updated:vm.created,
       progress:status==='ACTIVE'?100:0,'os-extended-volumes:volumes_attached':[]};

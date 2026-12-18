@@ -153,11 +153,27 @@ const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){
   return fleet(controller(start,true,capacity),controller(start,true,capacity));
 }
-async function listen(manager=provision()){
+// One local project per manager. Membership is issued by the host, never by the request.
+const projects=new WeakMap();
+async function listen(source=provision(),{maxInstances=2}={}){
+  if(!Number.isSafeInteger(maxInstances)||maxInstances<0)throw RangeError('Invalid quota');
+  if(projects.has(source))throw Error('Manager already assigned to a project');
+  const projectId=randomUUID(),ownerId=randomUUID(),readerId=randomUUID();
+  projects.set(source,projectId);
+  const reader=randomBytes(32).toString('hex');
+  const inventory=()=>source.snapshot?.().instances??[source.get()];
+  const used=()=>inventory().filter(vm=>vm&&vm.state!=='STOPPED').length;
+  function admit(method,...args){
+    // Both admission and the transition to BUILD are synchronous.
+    if(used()>=maxInstances)throw Object.assign(Error('Project instance quota reached'),{status:403});
+    return source[method](...args);
+  }
+  const manager={...source,create:(...args)=>admit('create',...args),
+    add:(...args)=>admit('add',...args)};
   const secret=randomBytes(32).toString('hex');
   const html=readFileSync(path.join(__dirname,'index.html'));
   const js=readFileSync(path.join(__dirname,'viewer.js'));
-  let origin,handleCompute;
+  let origin,handleCompute,readCompute;
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -170,8 +186,15 @@ async function listen(manager=provision()){
       if('http://'+req.headers.host!==origin||(req.headers.origin&&req.headers.origin!==origin))return send(403,{});
       if(req.method==='GET'&&req.url==='/')return send(200,html,'text/html; charset=utf-8');
       if(req.method==='GET'&&req.url==='/viewer.js')return send(200,js,'text/javascript');
-      if(/^\/v2\.1(?:\/|$)/.test(req.url))return await handleCompute(req,res);
-      if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      const nova=/^\/v2\.1(?:\/|$)/.test(req.url);
+      const readOnly=nova?req.headers['x-auth-token']===reader:req.headers.authorization==='Bearer '+reader;
+      if(readOnly&&req.method!=='GET')return send(403,{});
+      if(nova)return await (readOnly?readCompute:handleCompute)(req,res);
+      if(!readOnly&&req.headers.authorization!=='Bearer '+secret)return send(401,{});
+      if(req.url==='/v1/project'&&req.method==='GET')
+        return send(200,{projectId,userId:readOnly?readerId:ownerId,role:readOnly?'reader':'owner',
+          maxInstances,usedInstances:used()});
+      if(readOnly&&req.url.endsWith('/health'))return send(403,{});
       if(req.url==='/v1/fleet'&&req.method==='GET')
         return send(200,manager.snapshot?.()||{instances:[manager.get()],state:'SINGLE'});
       if(manager.snapshot&&req.method==='POST'){
@@ -198,8 +221,9 @@ async function listen(manager=provision()){
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
   origin='http://127.0.0.1:'+server.address().port;
-  handleCompute=compute(manager,profile,origin,secret);
-  return {origin,url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
+  handleCompute=compute(manager,profile,origin,secret,false,projectId);
+  readCompute=compute(manager,profile,origin,reader,false,projectId);
+  return {origin,readerHeaders:{Authorization:'Bearer '+reader},url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     async close(){server.close();server.closeAllConnections();await manager.stop();}};
 }
 module.exports={provision,listen,controller,profile,fleet};
