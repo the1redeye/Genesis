@@ -145,6 +145,25 @@ jobs:
           pip install -q python-openstackclient==7.4.0
           openstack --version
           node cloud/test-linux.cjs --openstack
-      - name: No persisted build artifacts
-        if: always()
-        run: echo "The standard public runner retains logs only; no artifacts or caches uploaded."
+      - name: Retain compiled Genesis QEMU and browser test sources
+        if: always() && steps.compile.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-browser-test-${{ github.run_number }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            genesis-qemu/build-output/
+            genesis-qemu/smoke/
+            genesis-qemu/cloud/
+            genesis-qemu/overlay/
+            genesis-qemu/node_modules/xterm/
+            genesis-qemu/node_modules/xterm-pty/
+            genesis-net/
+            genesis-ram/
+            genesis-rtc/
+            genesis-control/
+            genesis-storage/
+            genesis-openstack/
+            tests/linux-iso/
+
