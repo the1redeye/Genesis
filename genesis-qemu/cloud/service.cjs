@@ -155,12 +155,11 @@ function provision(capacity=localCapacity(),start=launch){
 }
 // One local project per manager. Membership is issued by the host, never by the request.
 const projects=new WeakMap();
-async function listen(source=provision(),{maxInstances=2}={}){
+function runtime(source=provision(),{maxInstances=2,identityFile}={}){
   if(!Number.isSafeInteger(maxInstances)||maxInstances<0)throw RangeError('Invalid quota');
   if(projects.has(source))throw Error('Manager already assigned to a project');
-  const projectId=randomUUID(),ownerId=randomUUID(),readerId=randomUUID();
+  const {projectId,ownerId,readerId}=require('./identity.cjs').identity(identityFile);
   projects.set(source,projectId);
-  const reader=randomBytes(32).toString('hex');
   const inventory=()=>source.snapshot?.().instances??[source.get()];
   const used=()=>inventory().filter(vm=>vm&&vm.state!=='STOPPED').length;
   function admit(method,...args){
@@ -170,7 +169,38 @@ async function listen(source=provision(),{maxInstances=2}={}){
   }
   const manager={...source,create:(...args)=>admit('create',...args),
     add:(...args)=>admit('add',...args)};
+  const sessions=new Set();
+  let shutdown;
+  async function attach(){
+    if(shutdown)throw Error('Runtime stopped');
+    const opening=openConsole({manager,projectId,ownerId,readerId,maxInstances,used},
+      ()=>sessions.delete(opening));
+    sessions.add(opening);
+    try{return await opening;}catch(e){sessions.delete(opening);throw e;}
+  }
+  function close(){
+    return shutdown??=(async()=>{
+      await Promise.all([...sessions].map(p=>p.then(session=>session.detach(),()=>{})));
+      await manager.stop();
+    })();
+  }
+  return {attach,close};
+}
+async function listen(source,options){
+  const host=runtime(source,options);
+  const first=await host.attach();
+  return {...first,attach:host.attach,close:host.close};
+}
+async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used},removed){
   const secret=randomBytes(32).toString('hex');
+  const reader=randomBytes(32).toString('hex');
+  let closing;
+  function detach(){
+    return closing??=new Promise(resolve=>{
+      server.close(()=>{removed();resolve();});
+      server.closeAllConnections();
+    });
+  }
   const html=readFileSync(path.join(__dirname,'index.html'));
   const js=readFileSync(path.join(__dirname,'viewer.js'));
   let origin,handleCompute,readCompute;
@@ -214,6 +244,7 @@ async function listen(source=provision(),{maxInstances=2}={}){
         let raw='';
         for await(const chunk of req){raw+=chunk;if(raw.length>1024)return send(413,{});}
         let spec;try{spec=JSON.parse(raw);}catch{return send(400,{});}
+        if(closing)return send(409,{});
         return send(202,manager.create(spec));
       }
       send(405,{});
@@ -221,13 +252,16 @@ async function listen(source=provision(),{maxInstances=2}={}){
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
   origin='http://127.0.0.1:'+server.address().port;
-  handleCompute=compute(manager,profile,origin,secret,false,projectId);
+  handleCompute=compute({...manager,create(...args){
+    if(closing)throw Object.assign(Error('Console detached'),{status:409});
+    return manager.create(...args);
+  }},profile,origin,secret,false,projectId);
   readCompute=compute(manager,profile,origin,reader,false,projectId);
   return {origin,readerHeaders:{Authorization:'Bearer '+reader},url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
-    async close(){server.close();server.closeAllConnections();await manager.stop();}};
+    detach};
 }
-module.exports={provision,listen,controller,profile,fleet};
-if(require.main===module)listen().then(service=>{
+module.exports={runtime,provision,listen,controller,profile,fleet};
+if(require.main===module)listen(undefined,{identityFile:process.env.GENESIS_IDENTITY_FILE}).then(service=>{
   console.log('Private Genesis management link',service.url);
   process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());
 });
