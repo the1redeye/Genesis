@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createHash,webcrypto} from 'node:crypto';
 import * as proof from './boot-proof.mjs';
+import {cpuMemory,receipt} from './hardware.mjs';
 const kernel='6.12.11-tinycore64';
 const marker='GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel='+kernel+'\r\n';
 const serial=n=>marker+Array.from({length:n},(_,i)=>'GENESIS_LINUX_HEARTBEAT sequence='+(i+1)+'\r\n').join('');
@@ -49,7 +50,7 @@ async function run({linux,local}){
     performance,setTimeout:f=>setTimeout(f,1),console,
     Terminal:class {open(){}loadAddon(){}},openpty:()=>({master:{},slave:{onSignal(){}}}),
     fetch:async url=>({ok:true,arrayBuffer:async()=>data.buffer,json:async()=>({iso_bytes:data.length,iso_sha256:hash,native_control_passed:true,source_sha256:'774a47b91d1dc8a20fbd8b9b7570aaa3e770752a79f91220a6b85cc654e82ad6',kernel})}),
-    ...proof,installGenesisISOWorkerBridge:()=>()=>{},
+    ...proof,cpuMemory,receipt,installGenesisISOWorkerBridge:()=>()=>{},
     createGenesisISOMailbox:backing=>{media=backing;return {uri:'genesis-iso://mock/4096',close(){closed=true;}};},
     createQEMU:async options=>{
       launches++;
