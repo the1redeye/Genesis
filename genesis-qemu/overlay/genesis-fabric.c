@@ -1175,7 +1175,12 @@ void genesis_fabric_poll(CPUState *cpu)
     } else if (cmd == 5 && cpu) {
         /* Checkpoint at this translation-block boundary, then leave the shared
          * TCG context so the replacement provider can take exclusive ownership.
-         * The live CPUState stays in shared memory. */
+         * Publish the requested owner here so this provider does not restart
+         * before the supervisor observes the command buffer. */
+        int owner = genesis_cmd_owner();
+        if (owner >= 0 && owner < GENESIS_CPU_PROVIDERS) {
+            qatomic_set(&genesis_owner_request, owner);
+        }
         genesis_cpu_checkpoint(cpu);
         genesis_slice_left = 0;
         genesis_transfer_pending = true;
@@ -1223,6 +1228,7 @@ void genesis_cpu_before_tb(CPUState *cpu)
          * Drop the unused slice and hand the shared TCG context to the
          * replacement instead of executing under another provider's lease. */
         genesis_slice_left = 0;
+        qatomic_set(&genesis_owner_request, genesis_owner_index);
         genesis_transfer_pending = true;
         cpu_exit(cpu);
         genesis_log("cpu-lease-handoff", genesis_tls_provider, genesis_owner_index);
