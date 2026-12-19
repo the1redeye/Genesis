@@ -765,6 +765,9 @@ if 'genesis_note_flush' not in tb_src:
 {
     genesis_note_flush();
     if (tcg_enabled()) {'''
+    if tb_src.count(old_flush)!=1:
+        raise SystemExit('Unexpected tb_flush site')
+    tb_src=tb_src.replace(old_flush, new_flush, 1)
 if 'genesis_note_flush_done' not in tb_src:
     old_done='''    did_flush = true;
 
@@ -776,8 +779,5 @@ if 'genesis_note_flush_done' not in tb_src:
     if tb_src.count(old_done)!=1:
         raise SystemExit('Unexpected tb flush completion site')
     tb_src=tb_src.replace(old_done, new_done, 1)
-    if tb_src.count(old_flush)!=1:
-        raise SystemExit('Unexpected tb_flush site')
-    tb_src=tb_src.replace(old_flush, new_flush, 1)
 tbmaint.write_text(tb_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)
