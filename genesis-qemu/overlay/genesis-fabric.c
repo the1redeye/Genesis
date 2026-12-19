@@ -1024,6 +1024,12 @@ void genesis_after_interrupt(CPUState *cpu)
     if (!cpu || !genesis_cpu_on || !qemu_cpu_is_self(cpu)) {
         return;
     }
+    /* A pending provider transfer must leave the vCPU loop. Clearing the
+     * exit request here would keep the old provider inside translation
+     * while the replacement waits for exclusive TCG ownership. */
+    if (genesis_transfer_pending) {
+        return;
+    }
     /* A poll kick sets exit_request. If the local timer is already in
      * service, returning to the main loop before the handler runs lets the
      * next poll arrive first and the handler never reaches EOI. */

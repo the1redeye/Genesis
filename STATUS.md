@@ -29,13 +29,16 @@ The quota check now yields to a fleet slot conflict. A free slot still returns 4
 `node genesis-qemu/cloud/test-service.cjs` printed `GENESIS_FLEET_QUOTA_CONFLICT_PASSED` and `GENESIS_QUOTA_STILL_ENFORCED`.
 The acceptance test was not weakened.
 
-The fix is on `cursor/machine-init-stall-ad97` at `5066aee`. GitHub acceptance for that commit has not finished. The pull request is not merged.
+The quota fix is on `cursor/machine-init-stall-ad97`. GitHub acceptance has not finished. The pull request is not merged.
 
 ## Phone package
 
 `python3 genesis-qemu/pages/pack.py` wrote `genesis-qemu/build-output/pages`.
 No file exceeds 25 MiB. The largest file is the Linux ISO at 24555520 bytes.
-The packed WASM hash matches the full acceptance binary.
+The packed WASM is the rebuilt runtime
+`b5472c12f26657e2d883bb44640d80e6ba16c2f153c02b0c042e46628e79310a`.
+The preserved acceptance WASM remains
+`e6978b434e795deb02baba98d16ad3cb223260737167791e32b32bbd4969501e`.
 The preview at `http://127.0.0.1:8788/` serves COOP/COEP headers.
 
 This package is not deployed to Cloudflare Pages. The compiled QEMU runtime reserves 2300 MB of WASM memory.
@@ -44,8 +47,14 @@ This package is not deployed to Cloudflare Pages. The compiled QEMU runtime rese
 
 The Linux console shows the terminal, heartbeat, CPU owner, provider block counts, RAM fills and commits, storage reads, and controls for simulated provider disconnect and replacement.
 
-Closing and reopening the viewer did not stop the host-owned guest.
-`GENESIS_VIEWER_REOPEN_PASSED` recorded heartbeat 218, then 221 while the viewer was closed, with replacement provider 1 still executing.
+A CPU transfer after RAM cache eviction stalled because interrupt completion cleared the vCPU exit request. The old provider stayed in the translation loop and the replacement never received the shared TCG context. Interrupt completion now leaves that exit request in place while a transfer is pending.
+
+On the rebuilt runtime, `GENESIS_CONSOLE_HARDWARE_PASSED` covered RAM cache eviction, RAM loss and repair, storage loss and repair, and CPU replacement. Heartbeat advanced from 40 to 43. Provider 1 executed 15793 translation blocks.
+
+Closing and reopening the viewer did not stop that guest.
+`GENESIS_VIEWER_REOPEN_PASSED` recorded heartbeat 57, then 61 while the viewer was closed. Provider 1 continued from 83595 to 100714 translation blocks.
+
+`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` also passed on the rebuilt runtime. Soak was 163708 ms. Provider 1 executed 7686 translation blocks. The guest did not reboot. Storage boot and repair passed. Peers in that run were simulated.
 
 A static phone tab owns its own guest. Closing that tab stops that guest.
 

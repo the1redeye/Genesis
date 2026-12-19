@@ -262,16 +262,30 @@ try {
           const channel=await import('/genesis-ram/qemu-mailbox.mjs');
           report.liveDiag=channel.readFabricCounters();
           if(!fabricLog.includes('GENESIS_FABRIC ram-ready')||!fabricLog.includes('GENESIS_FABRIC cpu-ready')||
+             !channel.fabricCommand||!channel.fabricCtrl||
              !(report.ramFills>0)||!(report.cpuEpoch>0)||!(report.cpuGrants>0)||
              !(report.liveDiag&&report.liveDiag.providerTb0>0))
             {display();await new Promise(r=>setTimeout(r,200));continue;}
+          channel.bindFabricCommand(channel.fabricCommand);
+          channel.bindFabricCtrl(channel.fabricCtrl);
           report.booted=true;report.stage='running';report.guestRebooted=false;display();
+          const waitCommandClear=async command=>{
+            const until=performance.now()+8000;
+            while(performance.now()<until){
+              if(Atomics.load(command,0)===0)return;
+              await new Promise(r=>setTimeout(r,50));
+            }
+            throw Error('Genesis fabric command was not consumed');
+          };
           window.genesisHardware={
             async dropRamCache(){
               if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
+              channel.bindFabricCommand(channel.fabricCommand);
               Atomics.store(channel.fabricCommand,0,1);
+              await waitCommandClear(channel.fabricCommand);
               await new Promise(r=>setTimeout(r,1500));
               Atomics.store(channel.fabricCommand,0,2);
+              await waitCommandClear(channel.fabricCommand);
               report.ramCacheDropped=true;display();
             },
             async disconnectRam(){
@@ -288,6 +302,8 @@ try {
             async disconnectCpu(){
               const liveChannel=await import('/genesis-ram/qemu-mailbox.mjs');
               if(!liveChannel.fabricCommand||!liveChannel.fabricCtrl)throw Error('Genesis fabric control channel missing');
+              liveChannel.bindFabricCommand(liveChannel.fabricCommand);
+              liveChannel.bindFabricCtrl(liveChannel.fabricCtrl);
               const loss=cpuFabric.fabric.lose('cpu-peer-0');
               report.cpuLost=loss.lost;report.cpuOwnerAfterLoss=loss.owner;report.cpuReplicasAfterLoss=loss.replicas;
               Atomics.store(liveChannel.fabricCtrl,0,1);
@@ -332,6 +348,9 @@ try {
             report.heartbeatCount=liveProof.heartbeats;
             report.liveDiag=channel.readFabricCounters();
             report.serialTail=readGuest().slice(-4096);
+            try{report.fabricLog=(mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'})||'').slice(-800);}catch{}
+            if(channel.fabricCommand)channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
             display();
             await new Promise(r=>setTimeout(r,500));
           }

@@ -98,6 +98,7 @@ async function main() {
           replicasAfterRepair: live.replicasAfterRepair ?? live.replicasBefore ?? null,
           liveDiag: live.liveDiag || null,
           serialTail: (live.serialTail || '').slice(-1200),
+          fabricLog: (live.fabricLog || '').slice(-800),
           guestProof: live.guestProof || '',
           errors: live.errors || []
         };

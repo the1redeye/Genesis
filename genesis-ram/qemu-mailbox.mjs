@@ -56,13 +56,16 @@ export function attachGenesisRamToWorker(worker) {
     if (m?.cmd === 'genesis-fabric-cmd-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
       fabricDiag.ready++;
-      fabricCommand = new Int32Array(m.buffer);
+      // Each provider may publish its own buffer. Keep the first one and
+      // rebroadcast it so every provider polls the buffer the console writes.
+      if (!fabricCommand) fabricCommand = new Int32Array(m.buffer);
       bindFabricCommand(fabricCommand);
       return;
     }
     if (m?.cmd === 'genesis-fabric-ctrl-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
-      bindFabricCtrl(new Int32Array(m.buffer));
+      if (!fabricCtrl) bindFabricCtrl(new Int32Array(m.buffer));
+      else bindFabricCtrl(fabricCtrl);
       return;
     }
     if (m?.cmd === 'genesis-fabric-diag-v147' && m.buffer instanceof SharedArrayBuffer) {
