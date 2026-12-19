@@ -339,10 +339,10 @@ try {
             continue;
           }
           {const channel=await import('/genesis-ram/qemu-mailbox.mjs');const live=channel.readFabricCounters();report.liveDiag=live;
-            if(!report.providerTbAtLoss&&live&&live.execProvider===1)report.providerTbAtLoss=live.providerTb0;
+            if(report.providerTbAtLoss==null&&live&&live.runningOwner===1)report.providerTbAtLoss=live.providerTb0;
             const replacementTb=live?live.providerTb1:0;
             if((report.cpuGrants||0)<=(report.cpuGrantsAtLoss||0)||proof.heartbeats<report.heartbeatAtCpuLoss+2||
-               !live||live.execProvider!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
+               !live||live.runningOwner!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
               {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'cpu-provider-exec',grants:report.cpuGrants||0,live,heartbeats:proof.heartbeats}));await new Promise(r=>setTimeout(r,200));continue;}
             report.providerTbAfterLoss=replacementTb;}
           cpuFabric.fabric.replace(cpuFabric.peers[3]);

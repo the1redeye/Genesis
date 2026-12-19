@@ -230,7 +230,7 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(report.cpuRestoreSkipped,true);
      assert.ok((report.cpuGrants||0)>(report.cpuGrantsAtLoss||0));
      assert.equal(report.cpuOwnerAfterLoss,'cpu-peer-1');
-     assert.equal(report.liveDiag.execProvider,1);
+     assert.equal(report.liveDiag.runningOwner,1);
      assert.ok(report.liveDiag.providerTb1>0);
      assert.equal(report.liveDiag.providerTb0,report.providerTbAtLoss);
      assert.ok(report.providerTbAfterLoss>8);
