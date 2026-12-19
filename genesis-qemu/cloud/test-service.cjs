@@ -109,6 +109,56 @@ async function testFleet(){
 }
 testFleet().catch(e=>{console.error(e);process.exitCode=1;});
 
+async function testFleetQuotaConflict(){
+  const {provision,listen,profile}=require('./service.cjs');
+  const {EventEmitter}=require('node:events');
+  const children=[];
+  const manager=provision(undefined,()=>{
+    const child=new EventEmitter();
+    child.connected=true;
+    child.send=message=>{if(message==='stop')setImmediate(()=>child.emit('close'));};
+    children.push(child);
+    return child;
+  });
+  const service=await listen(manager);
+  const boot=i=>children[i].emit('message',{stage:'passed',heartbeat:1,kernel:'fixture',
+    bootId:'boot'+i,replicas:3,verifiedMiB:272});
+  try{
+    assert.equal((await fetch(service.origin+'/v1/instances',{method:'POST',headers:service.headers,
+      body:JSON.stringify(profile)})).status,202);
+    boot(0);
+    assert.equal((await fetch(service.origin+'/v1/fleet/client',{method:'POST',headers:service.headers})).status,202);
+    boot(1);
+    const duplicate=await fetch(service.origin+'/v1/fleet/client',{method:'POST',headers:service.headers});
+    assert.equal(duplicate.status,409);
+    assert.equal((await duplicate.json()).error,'Start a fresh active server first');
+    const again=await fetch(service.origin+'/v1/instances',{method:'POST',headers:service.headers,
+      body:JSON.stringify(profile)});
+    assert.equal(again.status,409);
+    console.log('GENESIS_FLEET_QUOTA_CONFLICT_PASSED');
+  }finally{await service.close();}
+  const limitedChildren=[];
+  const limited=await listen(provision(undefined,()=>{
+    const child=new EventEmitter();
+    child.connected=true;
+    child.send=message=>{if(message==='stop')setImmediate(()=>child.emit('close'));};
+    limitedChildren.push(child);
+    return child;
+  }),{maxInstances:1});
+  try{
+    assert.equal((await fetch(limited.origin+'/v1/instances',{method:'POST',headers:limited.headers,
+      body:JSON.stringify(profile)})).status,202);
+    limitedChildren[0].emit('message',{stage:'passed',heartbeat:1,kernel:'fixture',
+      bootId:'limited',replicas:3,verifiedMiB:272});
+    const refused=await fetch(limited.origin+'/v1/fleet/client',{method:'POST',headers:limited.headers});
+    assert.equal(refused.status,403);
+    assert.equal((await refused.json()).error,'Project instance quota reached');
+    assert.equal(limitedChildren.length,1);
+    console.log('GENESIS_QUOTA_STILL_ENFORCED');
+  }finally{await limited.close();}
+}
+testFleetQuotaConflict().catch(e=>{console.error(e);process.exitCode=1;});
+
 
 async function testPoolAdmission(){
   const {createPool}=require('../../genesis-pool/pool.cjs');
