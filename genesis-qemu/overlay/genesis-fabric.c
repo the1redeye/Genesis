@@ -70,7 +70,8 @@ enum {
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
     GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
     GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
-    GD_WORDS = GD_APIC_ON + 1
+    GD_TIMER_HANDLER,
+    GD_WORDS = GD_TIMER_HANDLER + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -932,6 +933,23 @@ void genesis_note_interrupt(CPUState *cpu)
     genesis_phase = 6;
     genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
     genesis_diag[GD_POLLSELF] = genesis_diag[GD_ISSELF];
+    {
+        CPUX86State *env = cpu_env(cpu);
+        uint8_t gate[16];
+        uint64_t entry = env->idt.base + 0xec * 16;
+        bool unlock = !qemu_mutex_iothread_locked();
+        if (unlock) {
+            qemu_mutex_lock_iothread();
+        }
+        if (cpu_memory_rw_debug(cpu, entry, gate, sizeof(gate), 0) == 0) {
+            uint32_t handler = (uint32_t)gate[0] | ((uint32_t)gate[1] << 8) |
+                               ((uint32_t)gate[6] << 16) | ((uint32_t)gate[7] << 24);
+            genesis_diag[GD_TIMER_HANDLER] = handler;
+        }
+        if (unlock) {
+            qemu_mutex_unlock_iothread();
+        }
+    }
     if (cpu->interrupt_request & CPU_INTERRUPT_POLL) {
         genesis_diag[GD_POLL]++;
     }
