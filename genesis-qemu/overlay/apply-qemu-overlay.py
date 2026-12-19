@@ -752,4 +752,21 @@ if 'genesis_note_wakeup' not in ops_src:
         raise SystemExit('Unexpected vCPU wakeup site')
     ops_src=ops_src.replace(old_kick, new_kick, 1)
 ops.write_text(ops_src)
+tbmaint=root/'accel/tcg/tb-maint.c'
+tb_src=tbmaint.read_text()
+if 'genesis-fabric.h' not in tb_src:
+    tb_src=tb_src.replace('#include "qemu/osdep.h"\n',
+                          '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_flush' not in tb_src:
+    old_flush='''void tb_flush(CPUState *cpu)
+{
+    if (tcg_enabled()) {'''
+    new_flush='''void tb_flush(CPUState *cpu)
+{
+    genesis_note_flush();
+    if (tcg_enabled()) {'''
+    if tb_src.count(old_flush)!=1:
+        raise SystemExit('Unexpected tb_flush site')
+    tb_src=tb_src.replace(old_flush, new_flush, 1)
+tbmaint.write_text(tb_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)

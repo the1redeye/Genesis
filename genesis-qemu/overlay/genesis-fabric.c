@@ -70,8 +70,8 @@ enum {
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
     GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
     GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
-    GD_TIMER_HANDLER,     GD_EXITCHECK, GD_CLEARED, GD_EXCP,     GD_LOOKUP, GD_TBMISS, GD_TBHIT,     GD_GEN, GD_EXCPCOUNT, GD_LASTEXCP, GD_CR2,
-    GD_WORDS = GD_CR2 + 1
+    GD_TIMER_HANDLER,     GD_EXITCHECK, GD_CLEARED, GD_EXCP,     GD_LOOKUP, GD_TBMISS, GD_TBHIT,     GD_GEN,     GD_EXCPCOUNT, GD_LASTEXCP, GD_CR2, GD_FLUSH,
+    GD_WORDS = GD_FLUSH + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -984,6 +984,14 @@ void genesis_note_exception(CPUState *cpu)
     genesis_diag[GD_EXCPCOUNT]++;
     genesis_diag[GD_LASTEXCP] = (uint32_t)cpu->exception_index;
     genesis_diag[GD_CR2] = (uint32_t)cpu_env(cpu)->cr[2];
+}
+
+void genesis_note_flush(void)
+{
+    if (!genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_FLUSH]++;
 }
 
 void genesis_note_exitcheck(CPUState *cpu)
