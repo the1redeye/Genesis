@@ -1,6 +1,8 @@
 name: Genesis QEMU ISO fabric acceptance
 on:
   push:
+    branches: [genesis-v146-build, cursor/machine-init-stall-ad97]
+  pull_request:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'

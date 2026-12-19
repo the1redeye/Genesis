@@ -1,0 +1,7 @@
+Milestone: Linux PID 1 and 120-second CPU provider soak
+Tag: linux-pid1-soak-ad97
+Commit: 735d273392c7076174ce6128ff92b28d93e42df5
+Result: GENESIS_LINUX_USERSPACE_OK, 127 heartbeats, soak 131619 ms
+Guest proof: GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=6.12.11-tinycore64
+Stopped after soak during RAM cache drop: provider fills resumed, heartbeats stayed at 127, QEMU aborted.
+WASM and logs are retained in this directory. Checksums are in SHA256SUMS.

@@ -1,0 +1,8 @@
+8bff0a39bed533f7b9c87eb6a7bede832f863dfc2cd2f18600690bdf35f698ff  /workspace/genesis-qemu/milestones/linux-pid1-soak/distributed-boot.log
+0dfa5dc706a82349f4f6d93dbad929662e7d1697b687789fe41c4c29386334b1  /workspace/genesis-qemu/milestones/linux-pid1-soak/linux-actual-qemu-boot-socket.json
+3710fac5bce71a26dcb0b656e0f2a4d5a31846adb1598acf5f197b503384041b  /workspace/genesis-qemu/milestones/linux-pid1-soak/local-control.log
+2371b9e7f45c9f82a68b480dc73d38c48d81d6aebc003f265f055b4a07583db6  /workspace/genesis-qemu/milestones/linux-pid1-soak/out.js
+031e6d926fb653bbd82fb2aa6bd941d6f4d5219e79918c1032cc656c247e624c  /workspace/genesis-qemu/milestones/linux-pid1-soak/qemu-system-x86_64.wasm
+9bc24c5cde340cd0b3c2e7363a3b4d2963e0780b706aac4068577fd33005f2ff  /workspace/genesis-qemu/milestones/linux-pid1-soak/qemu-system-x86_64.worker.js
+95772727cf8d3a1bdd26ad4503f2b4abd7be079ad1fb4997b7c17ae79532f250  /workspace/genesis-qemu/milestones/linux-pid1-soak/SHA256SUMS
+cbd52bd256a2c2dbe7b99c06c83202e388aa46285d8dccb862f3a9afec70807b  genesis-qemu/milestones/linux-pid1-soak/MANIFEST.txt
