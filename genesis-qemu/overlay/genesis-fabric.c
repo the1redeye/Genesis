@@ -69,7 +69,8 @@ enum {
     GD_APIC_INIT, GD_APIC_EXPIRY, GD_TIMER_PENDING, GD_MACHINE_READY,
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
     GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
-    GD_WORDS = GD_EFLAGS + 1
+    GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
+    GD_WORDS = GD_APIC_ON + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -757,6 +758,21 @@ static void genesis_sample_cpu_state(void)
             genesis_diag[GD_APIC_INIT] = apic->initial_count;
             genesis_diag[GD_APIC_EXPIRY] = (uint32_t)apic->timer_expiry;
             genesis_diag[GD_TIMER_PENDING] = (apic->timer && timer_pending(apic->timer)) ? 1 : 0;
+            genesis_diag[GD_TPR] = apic->tpr;
+            genesis_diag[GD_APIC_ON] = (apic->spurious_vec & APIC_SV_ENABLE) ? 1 : 0;
+            {
+                int irr = -1, isr = -1;
+                for (int i = 7; i >= 0; i--) {
+                    if (apic->irr[i] && irr < 0) {
+                        irr = i;
+                    }
+                    if (apic->isr[i] && isr < 0) {
+                        isr = i;
+                    }
+                }
+                genesis_diag[GD_IRR] = (uint32_t)irr;
+                genesis_diag[GD_ISR] = (uint32_t)isr;
+            }
         }
     }
 }
@@ -915,6 +931,7 @@ void genesis_note_interrupt(CPUState *cpu)
     }
     genesis_phase = 6;
     genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
+    genesis_diag[GD_POLLSELF] = genesis_diag[GD_ISSELF];
     if (cpu->interrupt_request & CPU_INTERRUPT_POLL) {
         genesis_diag[GD_POLL]++;
     }
