@@ -571,14 +571,16 @@ static void genesis_writeback_all(void)
         return;
     }
     for (uint32_t page = 0; page < genesis_page_count; ) {
-        if (!genesis_bit(genesis_resident, page) || !genesis_bit(genesis_dirty, page)) {
+        /* TLB stores can land after the first ensure marked the page dirty
+         * and a writeback cleared that bit. Commit every resident page so
+         * the provider copy matches guest RAM before a cache drop. */
+        if (!genesis_bit(genesis_resident, page)) {
             page++;
             continue;
         }
         uint32_t count = 1;
         while (count < GENESIS_BATCH && page + count < genesis_page_count &&
-               genesis_bit(genesis_resident, page + count) &&
-               genesis_bit(genesis_dirty, page + count)) {
+               genesis_bit(genesis_resident, page + count)) {
             count++;
         }
         genesis_writeback_range(page, count);
@@ -621,7 +623,12 @@ static void genesis_drop_cache(CPUState *cpu)
             memcpy(saved, src, GENESIS_PAGE);
             if (genesis_ram_io_js(genesis_ram_token, 0, (int)page, 1, src, GENESIS_TIMEOUT_MS) != 0 ||
                 memcmp(saved, src, GENESIS_PAGE) != 0) {
+                unsigned off = 0;
+                while (off < GENESIS_PAGE && saved[off] == src[off]) {
+                    off++;
+                }
                 genesis_abort_log("ram-verify-failed", page);
+                genesis_abort_log("ram-verify-offset", off);
                 error_report("Genesis RAM verify failed for page %u", page);
                 abort();
             }

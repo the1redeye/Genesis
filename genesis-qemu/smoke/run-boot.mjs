@@ -32,6 +32,7 @@ function diagnostics(){
   }catch{}
   if(mod){
     try{report.driverTrace=mod.FS.readFile('/genesis-driver.log',{encoding:'utf8'}).slice(-8192);}catch{}
+    try{report.abortLog=mod.FS.readFile('/genesis-abort.log',{encoding:'utf8'}).slice(-800);console.log('GENESIS_ABORT_LOG', report.abortLog);}catch{}
     try{report.fsEntries=mod.FS.readdir('/').slice(0,80);}catch{}
   }
 }
@@ -269,7 +270,7 @@ try {
             report.heartbeatAtSoak=proof.heartbeats;
             report.stage='linux-soak';display();
           }
-          if(performance.now()-report.soakStarted<120000 || proof.heartbeats<report.heartbeatAtSoak+10){
+          if(performance.now()-report.soakStarted<(params.get('soakMs')?Number(params.get('soakMs')):120000) || proof.heartbeats<report.heartbeatAtSoak+10){
             display();
             console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'linux-soak',elapsedMs:Math.round(performance.now()-report.soakStarted),heartbeats:proof.heartbeats,cpuEpoch:report.cpuEpoch||0}));
             await new Promise(r=>setTimeout(r,500));
