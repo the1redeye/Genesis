@@ -23,6 +23,7 @@ void genesis_note_tb(CPUState *cpu, int missing);
 void genesis_note_gen(CPUState *cpu);
 void genesis_note_exception(CPUState *cpu);
 void genesis_note_flush(void);
+void genesis_note_flush_done(void);
 void genesis_note_exitcheck(CPUState *cpu);
 int genesis_provider_cpus_exec(CPUState *cpu);
 void genesis_provider_exec_atomic(CPUState *cpu);
@@ -59,6 +60,7 @@ static inline void genesis_note_tb(CPUState *cpu, int missing) { (void)cpu; (voi
 static inline void genesis_note_gen(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_exception(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_flush(void) {}
+static inline void genesis_note_flush_done(void) {}
 static inline void genesis_note_exitcheck(CPUState *cpu) { (void)cpu; }
 static inline int genesis_provider_cpus_exec(CPUState *cpu) { (void)cpu; return 0; }
 static inline void genesis_provider_exec_atomic(CPUState *cpu) { (void)cpu; }
