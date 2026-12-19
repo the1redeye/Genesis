@@ -17,12 +17,20 @@ The soak milestone WASM remains in `../linux-pid1-soak/` with SHA-256
   `Aborted()` and, in the assertions build, `Aborted(native code called abort())`.
   No separate C stack trace was emitted.
 
+## Short handoff run
+
+`short-handoff-passed.log` and `short-handoff-passed.json` are from the binary
+built before the experimental dirty-page change. The guest path reached
+`stage=passed` without a reboot: RAM cache drop and replica repair completed,
+then provider 1 executed 11506 translation blocks while provider 0 stayed at
+1342507. CPU grants rose from 1312 to 1324. The browser assertion still required
+a 120-second soak, and this run used a shorter soak, so the process exited 1.
+
 ## Outstanding issues
 
-- Replacement CPU execution after the latest handoff changes is not yet confirmed
-  on the full 120-second acceptance run.
-- Dirty-page tracking is experimental until a cache drop shows that guest stores
-  after writeback are written back and verify succeeds.
-- Combined CPU, RAM, and storage failover without a guest reboot is not yet a
-  passing acceptance result.
+- The full 120-second acceptance run has not yet passed on the handoff fix.
+- Dirty-page tracking is experimental until a rebuilt cache drop shows that guest
+  stores after writeback are written back and verify succeeds.
+- Combined CPU, RAM, and storage failover without a guest reboot still needs the
+  full acceptance run.
 - Peers in this test are simulated. They are not physical distribution.
