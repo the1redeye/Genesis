@@ -582,6 +582,22 @@ if 'genesis_after_interrupt' not in exit_exec:
     if exit_exec.count(old_after)!=1:
         raise SystemExit('Unexpected post-interrupt site')
     cpu_exec.write_text(exit_exec.replace(old_after, new_after, 1))
+lookup_exec=cpu_exec.read_text()
+if 'genesis_note_lookup' not in lookup_exec:
+    old_lookup='''            if (check_for_breakpoints(cpu, pc, &cflags)) {
+                break;
+            }
+
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+    new_lookup='''            if (check_for_breakpoints(cpu, pc, &cflags)) {
+                break;
+            }
+
+            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+    if lookup_exec.count(old_lookup)!=1:
+        raise SystemExit('Unexpected TB lookup site')
+    cpu_exec.write_text(lookup_exec.replace(old_lookup, new_lookup, 1))
 mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'
