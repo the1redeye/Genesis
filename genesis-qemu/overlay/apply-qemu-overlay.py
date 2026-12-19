@@ -594,10 +594,21 @@ if 'genesis_note_lookup' not in lookup_exec:
             }
 
             genesis_note_lookup(cpu);
-            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
+            genesis_note_tb(cpu, tb == NULL);'''
     if lookup_exec.count(old_lookup)!=1:
         raise SystemExit('Unexpected TB lookup site')
     cpu_exec.write_text(lookup_exec.replace(old_lookup, new_lookup, 1))
+lookup_exec=cpu_exec.read_text()
+if 'genesis_note_tb' not in lookup_exec:
+    old_tb='''            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+    new_tb='''            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
+            genesis_note_tb(cpu, tb == NULL);'''
+    if lookup_exec.count(old_tb)!=1:
+        raise SystemExit('Unexpected TB result site')
+    cpu_exec.write_text(lookup_exec.replace(old_tb, new_tb, 1))
 mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'
