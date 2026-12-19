@@ -777,7 +777,7 @@ static void genesis_sample_cpu_state(void)
     genesis_diag[GD_MACHINE_READY] = (uint32_t)genesis_machine_ready;
     genesis_diag[GD_PHASE] = genesis_phase;
     genesis_diag[GD_WAKEUPS] = genesis_wakeups;
-    genesis_diag[GD_RUNNING_OWNER] = (uint32_t)genesis_running_owner;
+    genesis_diag[GD_RUNNING_OWNER] = (uint32_t)qatomic_read(&genesis_running_owner);
     genesis_diag[GD_VCLK] = (uint32_t)qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     genesis_diag[GD_HCLK] = (uint32_t)qemu_clock_get_ns(QEMU_CLOCK_HOST);
     if (!cpu) {
@@ -1223,7 +1223,7 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     cpu->neg.can_do_io = true;
     current_cpu = cpu;
     genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
-    genesis_running_owner = id;
+    qatomic_set(&genesis_running_owner, id);
     genesis_owner_index = id;
     genesis_transfer_pending = false;
     genesis_exec_generation++;
@@ -1345,8 +1345,11 @@ static void *genesis_provider_main(void *arg)
     for (;;) {
         CPUState *cpu;
         qemu_mutex_lock(&genesis_exec_lock);
+        /* Wait until this provider is the requested owner and the previous
+         * provider has released both the vCPU and the shared TCG context. */
         while (!genesis_vcpu_cpu || genesis_requested_owner() != id ||
-               genesis_running_owner == id) {
+               qatomic_read(&genesis_running_owner) != -1 ||
+               genesis_tcg_owner != -1) {
             qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
         }
         cpu = genesis_vcpu_cpu;
@@ -1354,8 +1357,8 @@ static void *genesis_provider_main(void *arg)
         genesis_run_vcpu(cpu, id);
         genesis_release_tcg(id);
         qemu_mutex_lock(&genesis_exec_lock);
-        if (genesis_running_owner == id) {
-            genesis_running_owner = -1;
+        if (qatomic_read(&genesis_running_owner) == id) {
+            qatomic_set(&genesis_running_owner, -1);
         }
         qemu_cond_broadcast(&genesis_exec_cond);
         qemu_mutex_unlock(&genesis_exec_lock);
