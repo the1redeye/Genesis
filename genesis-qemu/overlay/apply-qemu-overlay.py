@@ -568,12 +568,20 @@ exit_exec=cpu_exec.read_text()
 if 'genesis_note_exitcheck' not in exit_exec:
     old_exit='''    /* Finally, check if we need to exit to the main loop.  */
     if (unlikely(qatomic_read(&cpu->exit_request))'''
-    new_exit='''    /* Finally, check if we need to exit to the main loop.  */
+    new_exit='''    genesis_after_interrupt(cpu);
+    /* Finally, check if we need to exit to the main loop.  */
     genesis_note_exitcheck(cpu);
     if (unlikely(qatomic_read(&cpu->exit_request))'''
     if exit_exec.count(old_exit)!=1:
         raise SystemExit('Unexpected exit-request site')
     cpu_exec.write_text(exit_exec.replace(old_exit, new_exit, 1))
+exit_exec=cpu_exec.read_text()
+if 'genesis_after_interrupt' not in exit_exec:
+    old_after='    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    new_after='    genesis_after_interrupt(cpu);\n    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    if exit_exec.count(old_after)!=1:
+        raise SystemExit('Unexpected post-interrupt site')
+    cpu_exec.write_text(exit_exec.replace(old_after, new_after, 1))
 mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'

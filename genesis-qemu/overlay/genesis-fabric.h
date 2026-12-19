@@ -17,6 +17,7 @@ void genesis_fabric_poll(CPUState *cpu);
 void genesis_cpu_before_tb(CPUState *cpu);
 void genesis_cpu_after_tb(CPUState *cpu);
 void genesis_note_interrupt(CPUState *cpu);
+void genesis_after_interrupt(CPUState *cpu);
 void genesis_note_exitcheck(CPUState *cpu);
 int genesis_provider_cpus_exec(CPUState *cpu);
 void genesis_provider_exec_atomic(CPUState *cpu);
@@ -47,6 +48,7 @@ static inline void genesis_fabric_poll(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_before_tb(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_after_tb(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_interrupt(CPUState *cpu) { (void)cpu; }
+static inline void genesis_after_interrupt(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_exitcheck(CPUState *cpu) { (void)cpu; }
 static inline int genesis_provider_cpus_exec(CPUState *cpu) { (void)cpu; return 0; }
 static inline void genesis_provider_exec_atomic(CPUState *cpu) { (void)cpu; }

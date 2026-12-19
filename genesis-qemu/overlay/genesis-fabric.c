@@ -915,6 +915,36 @@ void genesis_note_serial_rc(int rc)
     }
 }
 
+void genesis_after_interrupt(CPUState *cpu)
+{
+    X86CPU *x86;
+    APICCommonState *apic;
+    int isr = -1;
+    if (!cpu || !genesis_cpu_on || !qemu_cpu_is_self(cpu)) {
+        return;
+    }
+    /* A poll kick sets exit_request. If the local timer is already in
+     * service, returning to the main loop before the handler runs lets the
+     * next poll arrive first and the handler never reaches EOI. */
+    if (cpu->interrupt_request & (CPU_INTERRUPT_HARD | CPU_INTERRUPT_HALT)) {
+        return;
+    }
+    x86 = X86_CPU(cpu);
+    if (!x86->apic_state) {
+        return;
+    }
+    apic = APIC_COMMON(x86->apic_state);
+    for (int i = 255; i >= 0; i--) {
+        if (apic->isr[i >> 5] & (1u << (i & 31))) {
+            isr = i;
+            break;
+        }
+    }
+    if (isr >= 0) {
+        qatomic_set(&cpu->exit_request, 0);
+    }
+}
+
 void genesis_note_exitcheck(CPUState *cpu)
 {
     if (!cpu || !genesis_cpu_on) {
