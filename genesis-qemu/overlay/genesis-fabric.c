@@ -101,6 +101,8 @@ static int genesis_running_owner = -1;
 static int genesis_owner_request;
 static void genesis_on_machine_init_done(Notifier *notifier, void *data);
 static uint32_t genesis_bitmap_count(uint8_t *map);
+static void genesis_reprotect_ram(void);
+static void genesis_reprotect_page(uint32_t page);
 static CPUState *genesis_exec_cpu;
 static int genesis_exec_kind;
 static int genesis_exec_result;
@@ -418,6 +420,7 @@ void genesis_ram_register(RAMBlock *block)
     genesis_log_serial_label("after-ram-zero");
     memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
     memset(genesis_dirty, 0, (genesis_page_count + 7) / 8);
+    genesis_reprotect_ram();
     genesis_log_serial_label("after-bitmap-zero");
     genesis_log("ram-register", block->used_length, 0);
     genesis_log_serial_label("after-ram-log");
@@ -478,6 +481,7 @@ static void genesis_fill_page(uint32_t page)
     }
     for (uint32_t i = 0; i < count; i++) {
         genesis_set(genesis_resident, page + i);
+        genesis_reprotect_page(page + i);
     }
     genesis_fills += count;
     genesis_ram_resp++;
@@ -585,6 +589,24 @@ void genesis_ram_ensure_ptr(void *host, hwaddr len)
         return;
     }
     genesis_ram_ensure(genesis_ram_block, p - genesis_ram_block->host, len ? len : 1);
+}
+
+static void genesis_reprotect_page(uint32_t page)
+{
+    CPUState *cpu;
+    ram_addr_t start;
+
+    if (!genesis_ram_block || !genesis_ram_block->host || page >= genesis_page_count) {
+        return;
+    }
+    start = genesis_ram_block->offset + (ram_addr_t)page * GENESIS_PAGE;
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_CODE);
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_VGA);
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_MIGRATION);
+    CPU_FOREACH(cpu) {
+        tlb_reset_dirty(cpu, (ram_addr_t)(uintptr_t)(genesis_ram_block->host +
+                        (ram_addr_t)page * GENESIS_PAGE), GENESIS_PAGE);
+    }
 }
 
 static void genesis_reprotect_ram(void)
