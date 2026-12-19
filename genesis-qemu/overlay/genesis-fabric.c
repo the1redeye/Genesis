@@ -97,6 +97,7 @@ static uint32_t genesis_supervisor_beats;
 static TCGContext *genesis_shared_tcg;
 static bool genesis_tcg_registered;
 static int genesis_running_owner = -1;
+static int genesis_owner_request;
 static void genesis_on_machine_init_done(Notifier *notifier, void *data);
 static CPUState *genesis_exec_cpu;
 static int genesis_exec_kind;
@@ -1192,7 +1193,7 @@ static uint32_t genesis_exec_generation;
 
 static int genesis_requested_owner(void)
 {
-    int owner = genesis_cmd_owner();
+    int owner = qatomic_read(&genesis_owner_request);
     if (owner < 0 || owner >= GENESIS_CPU_PROVIDERS) {
         return genesis_owner_index;
     }
@@ -1428,7 +1429,11 @@ void genesis_cpu_supervise(CPUState *cpu)
             qemu_cond_broadcast(&genesis_exec_cond);
             qemu_mutex_unlock(&genesis_exec_lock);
         }
-        owner = genesis_requested_owner();
+        owner = genesis_cmd_owner();
+        if (owner < 0 || owner >= GENESIS_CPU_PROVIDERS) {
+            owner = genesis_owner_index;
+        }
+        qatomic_set(&genesis_owner_request, owner);
         if (owner != seen) {
             seen = owner;
             cpu_exit(cpu);
