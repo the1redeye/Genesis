@@ -71,6 +71,13 @@ shutil.copyfile(Path(__file__).resolve().parent/'genesis-serial.h', root/'includ
 
 physmem=root/'system/physmem.c'
 phys=physmem.read_text()
+if 'genesis_note_serial_ram_ptr' not in phys and 'genesis_ram_ensure(block, addr, TARGET_PAGE_SIZE);' in phys:
+    phys=phys.replace(
+        '    genesis_ram_ensure(block, addr, TARGET_PAGE_SIZE);\n    return ramblock_ptr(block, addr);',
+        '    genesis_ram_ensure(block, addr, TARGET_PAGE_SIZE);\n    {\n        void *genesis_ptr = ramblock_ptr(block, addr);\n        genesis_note_serial_ram_ptr(genesis_ptr, (unsigned long)addr);\n        return genesis_ptr;\n    }',
+        1)
+    physmem.write_text(phys)
+    phys=physmem.read_text()
 if 'genesis_ram_ensure' not in phys:
     if '#include "exec/ram_addr.h"' not in phys and '#include "exec/ramblock.h"' not in phys:
         # physmem already includes ram headers through other includes.
@@ -103,7 +110,11 @@ if 'genesis_ram_ensure' not in phys:
         block->host = xen_map_cache(block->offset, block->max_length, 1, false);
     }
     genesis_ram_ensure(block, addr, TARGET_PAGE_SIZE);
-    return ramblock_ptr(block, addr);
+    {
+        void *genesis_ptr = ramblock_ptr(block, addr);
+        genesis_note_serial_ram_ptr(genesis_ptr, (unsigned long)addr);
+        return genesis_ptr;
+    }
 }'''
     if phys.count(old_map)!=1:
         raise SystemExit('Unexpected qemu_map_ram_ptr body')
@@ -198,16 +209,306 @@ if 'genesis_cpu_before_tb' not in exe:
     cpu_exec.write_text(exe.replace(old_atomic, new_atomic, 1))
 
 pc_source=(root/'hw/i386/pc.c').read_text()
+pc_changed=False
+if 'genesis-fabric.h' not in pc_source:
+    pc_source=pc_source.replace('#include "qemu/osdep.h"\n',
+                                '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    pc_changed=True
 if 'genesis_ram_register' not in pc_source:
-    if 'genesis-fabric.h' not in pc_source:
-        pc_source=pc_source.replace('#include "qemu/osdep.h"\n',
-                                    '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
     needle='    memory_region_init_alias(ram_below_4g, NULL, "ram-below-4g", machine->ram,'
     if pc_source.count(needle)!=1:
         raise SystemExit('Unexpected PC RAM registration site')
     pc_source=pc_source.replace(needle,
-        '    genesis_ram_register(machine->ram->ram_block);\n'+needle, 1)
+        '    genesis_ram_register(machine->ram->ram_block);\n    genesis_note_serial_where("after-ram-register");\n'+needle, 1)
+    pc_changed=True
+if 'genesis_note_serial_where("superio")' not in pc_source:
+    if pc_source.count('    serial_hds_isa_init(isa_bus, 0, MAX_ISA_SERIAL_PORTS);')!=1:
+        raise SystemExit('Unexpected PC serial init site')
+    pc_source=pc_source.replace(
+        '    serial_hds_isa_init(isa_bus, 0, MAX_ISA_SERIAL_PORTS);',
+        '    genesis_note_serial_where("superio");\n    serial_hds_isa_init(isa_bus, 0, MAX_ISA_SERIAL_PORTS);',
+        1)
+    pc_changed=True
+if 'genesis_note_serial_where("pc-memory")' not in pc_source:
+    enter='''void pc_memory_init(PCMachineState *pcms,
+                    MemoryRegion *system_memory,
+                    MemoryRegion *rom_memory,
+                    uint64_t pci_hole64_size)
+{
+'''
+    if pc_source.count(enter)!=1:
+        raise SystemExit('Unexpected pc_memory_init entry')
+    pc_source=pc_source.replace(enter, enter+'    genesis_note_serial_where("pc-memory");\n', 1)
+    pc_changed=True
+if 'genesis_note_serial_where("after-ram-register")' not in pc_source:
+    reg='    genesis_ram_register(machine->ram->ram_block);\n'
+    if pc_source.count(reg)!=1:
+        raise SystemExit('Unexpected PC RAM register call')
+    pc_source=pc_source.replace(reg, reg+'    genesis_note_serial_where("after-ram-register");\n', 1)
+    pc_changed=True
+if 'genesis_note_serial_where("after-firmware")' not in pc_source:
+    fw='    pc_system_firmware_init(pcms, rom_memory);\n'
+    if pc_source.count(fw)!=1:
+        raise SystemExit('Unexpected PC firmware init site')
+    pc_source=pc_source.replace(fw, fw+'    genesis_note_serial_where("after-firmware");\n', 1)
+    pc_changed=True
+if 'genesis_note_serial_where("basic")' not in pc_source:
+    basic='''    MemoryRegion *ioportF0_io = g_new(MemoryRegion, 1);
+    X86MachineState *x86ms = X86_MACHINE(pcms);
+'''
+    if pc_source.count(basic)!=1:
+        raise SystemExit('Unexpected PC basic device init site')
+    pc_source=pc_source.replace(
+        basic,
+        basic+'    genesis_note_serial_where("basic");\n',
+        1)
+    pc_changed=True
+if 'genesis_note_serial_where("before-superio-call")' not in pc_source:
+    marker='    /* Super I/O */\n'
+    if pc_source.count(marker)!=1:
+        raise SystemExit('Unexpected PC superio marker')
+    pc_source=pc_source.replace(marker, '    genesis_note_serial_where("before-superio-call");\n'+marker, 1)
+    pc_changed=True
+if pc_changed:
     (root/'hw/i386/pc.c').write_text(pc_source)
+x86=root/'hw/i386/x86.c'
+x86_src=x86.read_text()
+x86_changed=False
+if 'genesis-fabric.h' not in x86_src:
+    x86_src=x86_src.replace('#include "qemu/osdep.h"\n',
+                            '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    x86_changed=True
+if 'genesis_note_serial_where("cpus-init")' not in x86_src:
+    start='void x86_cpus_init(X86MachineState *x86ms, int default_cpu_version)\n{\n'
+    if x86_src.count(start)!=1:
+        raise SystemExit('Unexpected x86_cpus_init entry')
+    x86_src=x86_src.replace(start, start+'    genesis_note_serial_where("cpus-init");\n', 1)
+    loop='''        x86_cpu_new(x86ms, possible_cpus->cpus[i].arch_id, &error_fatal);
+    }
+'''
+    if x86_src.count(loop)!=1:
+        raise SystemExit('Unexpected x86 CPU create loop')
+    x86_src=x86_src.replace(loop, loop+'    genesis_note_serial_where("after-cpu-new");\n', 1)
+    x86_changed=True
+newfn='''    Object *cpu = object_new(MACHINE(x86ms)->cpu_type);
+
+    if (!object_property_set_uint(cpu, "apic-id", apic_id, errp)) {
+        goto out;
+    }
+    qdev_realize(DEVICE(cpu), NULL, errp);
+'''
+newfn2='''    genesis_note_serial_where("cpu-new");
+    Object *cpu = object_new(MACHINE(x86ms)->cpu_type);
+    genesis_note_serial_where("after-object-new");
+
+    if (!object_property_set_uint(cpu, "apic-id", apic_id, errp)) {
+        goto out;
+    }
+    qdev_realize(DEVICE(cpu), NULL, errp);
+    genesis_note_serial_where("after-cpu-realize");
+'''
+if 'genesis_note_serial_where("after-cpu-realize")' not in x86_src:
+    if x86_src.count(newfn)!=1:
+        raise SystemExit('Unexpected x86_cpu_new body')
+    x86_src=x86_src.replace(newfn, newfn2, 1)
+    x86_changed=True
+if x86_changed:
+    x86.write_text(x86_src)
+x86cpu=root/'target/i386/cpu.c'
+x86cpu_src=x86cpu.read_text()
+x86cpu_changed=False
+if 'genesis-fabric.h' not in x86cpu_src:
+    x86cpu_src=x86cpu_src.replace('#include "qemu/osdep.h"\n',
+                                  '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    x86cpu_changed=True
+if 'genesis_note_serial_where("before-exec-realize")' not in x86cpu_src:
+    execr='    cpu_exec_realizefn(cs, &local_err);\n'
+    if x86cpu_src.count(execr)!=1:
+        raise SystemExit('Unexpected cpu_exec_realizefn site')
+    x86cpu_src=x86cpu_src.replace(
+        execr,
+        '    genesis_note_serial_where("before-exec-realize");\n'+execr+
+        '    genesis_note_serial_where("after-exec-realize");\n',
+        1)
+    x86cpu_changed=True
+if 'genesis_note_serial_where("before-init-vcpu")' not in x86cpu_src:
+    initv='    qemu_init_vcpu(cs);\n'
+    if x86cpu_src.count(initv)!=1:
+        raise SystemExit('Unexpected qemu_init_vcpu site')
+    x86cpu_src=x86cpu_src.replace(
+        initv,
+        '    genesis_note_serial_where("before-init-vcpu");\n'+initv+
+        '    genesis_note_serial_where("after-init-vcpu");\n',
+        1)
+    x86cpu_changed=True
+if 'genesis_note_serial_where("before-apic-realize")' not in x86cpu_src:
+    apic='    x86_cpu_apic_realize(cpu, &local_err);\n'
+    if x86cpu_src.count(apic)!=1:
+        raise SystemExit('Unexpected APIC realize site')
+    x86cpu_src=x86cpu_src.replace(
+        apic,
+        '    genesis_note_serial_where("before-apic-realize");\n'+apic+
+        '    genesis_note_serial_where("after-apic-realize");\n',
+        1)
+    x86cpu_changed=True
+if x86cpu_changed:
+    x86cpu.write_text(x86cpu_src)
+apic=root/'target/i386/cpu-sysemu.c'
+apic_src=apic.read_text()
+apic_changed=False
+if 'genesis-fabric.h' not in apic_src:
+    apic_src=apic_src.replace('#include "qemu/osdep.h"\n',
+                              '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    apic_changed=True
+if 'genesis_note_serial_where("before-apic-qdev")' not in apic_src:
+    body='''    qdev_realize(DEVICE(cpu->apic_state), NULL, errp);
+
+    /* Map APIC MMIO area */
+'''
+    repl='''    genesis_note_serial_where("before-apic-qdev");
+    qdev_realize(DEVICE(cpu->apic_state), NULL, errp);
+    genesis_note_serial_where("after-apic-qdev");
+
+    /* Map APIC MMIO area */
+'''
+    if apic_src.count(body)!=1:
+        raise SystemExit('Unexpected APIC realize body')
+    apic_src=apic_src.replace(body, repl, 1)
+    apic_src=apic_src.replace(
+        '        apic_mmio_map_once = true;\n',
+        '        apic_mmio_map_once = true;\n        genesis_note_serial_where("after-apic-mmio");\n',
+        1)
+    apic_changed=True
+if apic_changed:
+    apic.write_text(apic_src)
+apic_dev=root/'hw/intc/apic.c'
+apic_dev_src=apic_dev.read_text()
+if 'genesis-fabric.h' not in apic_dev_src:
+    apic_dev_src=apic_dev_src.replace('#include "qemu/osdep.h"\n',
+                                      '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_serial_where("apic-realize")' not in apic_dev_src:
+    marker='    local_apics[s->id] = s;\n'
+    if apic_dev_src.count(marker)!=1:
+        raise SystemExit('Unexpected local APIC table site')
+    apic_dev_src=apic_dev_src.replace(
+        marker,
+        '    genesis_note_serial_where("apic-realize");\n'
+        '    genesis_note_apic_id((unsigned long)s->id, local_apics);\n'
+        '    genesis_note_serial_slots("before-local-apics");\n'
+        +marker+
+        '    genesis_note_serial_slots("after-local-apics-store");\n'
+        '    genesis_note_serial_where("after-local-apics");\n',
+        1)
+apic_dev.write_text(apic_dev_src)
+apic_common=root/'hw/intc/apic_common.c'
+apic_common_src=apic_common.read_text()
+if 'genesis-fabric.h' not in apic_common_src:
+    apic_common_src=apic_common_src.replace('#include "qemu/osdep.h"\n',
+                                            '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_serial_where("after-vapic-create")' not in apic_common_src and 'genesis_note_serial_where("after-vapic")' in apic_common_src:
+    apic_common_src=apic_common_src.replace(
+        '    genesis_note_serial_where("after-vapic");\n',
+        '    genesis_note_serial_where("after-vapic-create");\n',
+        1)
+    tpr_existing='''    if (apic_report_tpr_access && info->enable_tpr_reporting) {
+        info->enable_tpr_reporting(s, true);
+    }
+'''
+    if apic_common_src.count(tpr_existing)==1:
+        apic_common_src=apic_common_src.replace(
+            tpr_existing,
+            tpr_existing+'    genesis_note_serial_where("after-vapic");\n',
+            1)
+if 'genesis_note_serial_where("after-apic-class-realize")' not in apic_common_src:
+    cls='''    info->realize(dev, errp);
+    if (*errp) {
+        return;
+    }
+'''
+    if apic_common_src.count(cls)!=1:
+        raise SystemExit('Unexpected APIC class realize site')
+    apic_common_src=apic_common_src.replace(
+        cls,
+        cls+'    genesis_note_serial_where("after-apic-class-realize");\n',
+        1)
+    vapic='''        vapic = sysbus_create_simple("kvmvapic", -1, NULL);
+    }
+'''
+    if apic_common_src.count(vapic)!=1:
+        raise SystemExit('Unexpected vapic create site')
+    apic_common_src=apic_common_src.replace(
+        vapic,
+        vapic+'    genesis_note_serial_where("after-vapic-create");\n',
+        1)
+    tpr='''    if (apic_report_tpr_access && info->enable_tpr_reporting) {
+        info->enable_tpr_reporting(s, true);
+    }
+'''
+    if apic_common_src.count(tpr)!=1:
+        raise SystemExit('Unexpected APIC TPR reporting site')
+    apic_common_src=apic_common_src.replace(
+        tpr,
+        tpr+'    genesis_note_serial_where("after-vapic");\n',
+        1)
+apic_common.write_text(apic_common_src)
+piix=root/'hw/i386/pc_piix.c'
+piix_src=piix.read_text()
+piix_changed=False
+if 'genesis-fabric.h' not in piix_src:
+    piix_src=piix_src.replace('#include "qemu/osdep.h"\n',
+                              '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("pc-init")' not in piix_src:
+    init='    X86MachineState *x86ms = X86_MACHINE(machine);\n'
+    # pc_init1 is the first machine initializer in this file.
+    if piix_src.count(init)<1:
+        raise SystemExit('Unexpected pc_init1 entry')
+    piix_src=piix_src.replace(init, init+'    genesis_note_serial_where("pc-init");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-cpus")' not in piix_src:
+    cpus='    x86_cpus_init(x86ms, pcmc->default_cpu_version);\n'
+    if piix_src.count(cpus)!=1:
+        raise SystemExit('Unexpected CPU init site')
+    piix_src=piix_src.replace(cpus, cpus+'    genesis_note_serial_where("after-cpus");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-pci-host")' not in piix_src:
+    host='        sysbus_realize_and_unref(SYS_BUS_DEVICE(phb), &error_fatal);\n'
+    if piix_src.count(host)!=1:
+        raise SystemExit('Unexpected PCI host realize site')
+    piix_src=piix_src.replace(host, host+'        genesis_note_serial_where("after-pci-host");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-guest-info")' not in piix_src:
+    guest='    pc_guest_info_init(pcms);\n'
+    if piix_src.count(guest)!=1:
+        raise SystemExit('Unexpected guest info site')
+    piix_src=piix_src.replace(guest, guest+'    genesis_note_serial_where("after-guest-info");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("before-memory")' not in piix_src:
+    before='        pc_memory_init(pcms, system_memory, rom_memory, hole64_size);\n'
+    if piix_src.count(before)!=1:
+        raise SystemExit('Unexpected pre-memory site')
+    piix_src=piix_src.replace(before, '        genesis_note_serial_where("before-memory");\n'+before, 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-memory")' not in piix_src:
+    mem='        pc_memory_init(pcms, system_memory, rom_memory, hole64_size);\n'
+    if piix_src.count(mem)!=1:
+        raise SystemExit('Unexpected PC memory init site')
+    piix_src=piix_src.replace(mem, mem+'        genesis_note_serial_where("after-memory");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-southbridge")' not in piix_src:
+    south='        pci_realize_and_unref(pci_dev, pci_bus, &error_fatal);\n'
+    if piix_src.count(south)!=1:
+        raise SystemExit('Unexpected southbridge realize site')
+    piix_src=piix_src.replace(south, south+'        genesis_note_serial_where("after-southbridge");\n', 1)
+    piix_changed=True
+if 'genesis_note_serial_where("after-vga")' not in piix_src:
+    vga='    pc_vga_init(isa_bus, pcmc->pci_enabled ? pci_bus : NULL);\n'
+    if piix_src.count(vga)!=1:
+        raise SystemExit('Unexpected VGA init site')
+    piix_src=piix_src.replace(vga, vga+'    genesis_note_serial_where("after-vga");\n', 1)
+    piix_changed=True
+if piix_changed:
+    piix.write_text(piix_src)
 mttcg=root/'accel/tcg/tcg-accel-ops-mttcg.c'
 mt=mttcg.read_text()
 if 'genesis_cpu_supervise' not in mt and 'genesis_provider_cpus_exec' in mt:
@@ -280,6 +581,16 @@ if 'if (!genesis_cpu_active())' not in mt:
         raise SystemExit('Unexpected wasm32 init site')
     mttcg.write_text(mt.replace(old_init,
         '    if (!genesis_cpu_active()) {\n        init_wasm32();\n    }\n', 1))
+vl=root/'system/vl.c'
+vl_src=vl.read_text()
+if 'genesis_serial_hds_slot' not in vl_src:
+    vl_src=vl_src.replace(
+        'Chardev *serial_hd(int i)\n',
+        'Chardev ***genesis_serial_hds_slot(void)\n{\n    return &serial_hds;\n}\n\n'
+        'int genesis_serial_hds_count(void)\n{\n    return num_serial_hds;\n}\n\n'
+        'Chardev *serial_hd(int i)\n',
+        1)
+    vl.write_text(vl_src)
 serial=root/'hw/char/serial.c'
 serial_src=serial.read_text()
 serial_src=serial_src.replace('#include "genesis-fabric.h"\n', '')
@@ -293,10 +604,64 @@ new_serial='''            genesis_note_serial();
             int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
             genesis_note_serial_rc(rc);
             genesis_note_serial_chr(s->chr.chr != NULL);
-            genesis_note_serial_ptr((uintptr_t)s->chr.chr);'''
-if 'genesis_note_serial_ptr' not in serial_src:
-    if serial_src.count(old_serial)!=1:
-        raise SystemExit('Unexpected serial transmit site')
-    serial_src=serial_src.replace(old_serial, new_serial, 1)
+            genesis_note_serial_ptr((uintptr_t)s->chr.chr);
+            genesis_note_serial_dev((uintptr_t)s, s->tsr);'''
+if 'genesis_note_serial_dev' not in serial_src:
+    if 'genesis_note_serial_ptr' in serial_src:
+        serial_src=serial_src.replace(
+            '            genesis_note_serial_ptr((uintptr_t)s->chr.chr);\n',
+            '            genesis_note_serial_ptr((uintptr_t)s->chr.chr);\n            genesis_note_serial_dev((uintptr_t)s, s->tsr);\n',
+            1)
+    else:
+        if serial_src.count(old_serial)!=1:
+            raise SystemExit('Unexpected serial transmit site')
+        serial_src=serial_src.replace(old_serial, new_serial, 1)
+old_realize='''static void serial_realize(DeviceState *dev, Error **errp)
+{
+    SerialState *s = SERIAL(dev);
+
+    s->modem_status_poll = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) serial_update_msl, s);
+
+    s->fifo_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) fifo_timeout_int, s);
+    qemu_register_reset(serial_reset, s);
+
+    qemu_chr_fe_set_handlers(&s->chr, serial_can_receive1, serial_receive1,
+                             serial_event, serial_be_change, s, NULL, true);
+'''
+new_realize='''static void serial_realize(DeviceState *dev, Error **errp)
+{
+    SerialState *s = SERIAL(dev);
+
+    s->modem_status_poll = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) serial_update_msl, s);
+
+    s->fifo_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) fifo_timeout_int, s);
+    qemu_register_reset(serial_reset, s);
+
+    qemu_chr_fe_set_handlers(&s->chr, serial_can_receive1, serial_receive1,
+                             serial_event, serial_be_change, s, NULL, true);
+    genesis_note_serial_realize((uintptr_t)s, (uintptr_t)&s->chr, (uintptr_t)s->chr.chr);
+'''
+if 'genesis_note_serial_realize' not in serial_src:
+    if serial_src.count(old_realize)!=1:
+        raise SystemExit('Unexpected serial realize site')
+    serial_src=serial_src.replace(old_realize, new_realize, 1)
 serial.write_text(serial_src)
+serial_isa=root/'hw/char/serial-isa.c'
+serial_isa_src=serial_isa.read_text()
+if '#include "genesis-serial.h"' not in serial_isa_src:
+    serial_isa_src=serial_isa_src.replace('#include "qemu/osdep.h"\n',
+                                          '#include "qemu/osdep.h"\n#include "genesis-serial.h"\n', 1)
+old_isa='''    qdev_prop_set_chr(dev, "chardev", chr);
+    isa_realize_and_unref(isadev, bus, &error_fatal);
+'''
+new_isa='''    qdev_prop_set_chr(dev, "chardev", chr);
+    genesis_note_serial_bind(index, (uintptr_t)chr, chr ? chr->label : NULL,
+                             (uintptr_t)ISA_SERIAL(dev)->state.chr.chr);
+    isa_realize_and_unref(isadev, bus, &error_fatal);
+'''
+if 'genesis_note_serial_bind' not in serial_isa_src:
+    if serial_isa_src.count(old_isa)!=1:
+        raise SystemExit('Unexpected ISA serial bind site')
+    serial_isa_src=serial_isa_src.replace(old_isa, new_isa, 1)
+serial_isa.write_text(serial_isa_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)

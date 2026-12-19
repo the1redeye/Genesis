@@ -25,6 +25,13 @@ void genesis_note_serial(void);
 void genesis_note_serial_rc(int rc);
 void genesis_note_serial_chr(int connected);
 void genesis_note_serial_ptr(uintptr_t ptr);
+void genesis_note_serial_dev(uintptr_t state, uint8_t byte);
+void genesis_note_serial_realize(uintptr_t state, uintptr_t backend, uintptr_t chr);
+void genesis_note_serial_bind(int index, uintptr_t hd, const char *label, uintptr_t chr);
+void genesis_note_serial_where(const char *where);
+void genesis_note_serial_ram_ptr(void *ptr, unsigned long addr);
+void genesis_note_apic_id(unsigned long id, void *table);
+void genesis_note_serial_slots(const char *where);
 #else
 static inline void genesis_fabric_load(void) {}
 static inline bool genesis_ram_active(void) { return false; }
@@ -46,6 +53,15 @@ static inline void genesis_note_serial(void) {}
 static inline void genesis_note_serial_rc(int rc) { (void)rc; }
 static inline void genesis_note_serial_chr(int connected) { (void)connected; }
 static inline void genesis_note_serial_ptr(uintptr_t ptr) { (void)ptr; }
+static inline void genesis_note_serial_dev(uintptr_t state, uint8_t byte) { (void)state; (void)byte; }
+static inline void genesis_note_serial_realize(uintptr_t state, uintptr_t backend, uintptr_t chr)
+{ (void)state; (void)backend; (void)chr; }
+static inline void genesis_note_serial_bind(int index, uintptr_t hd, const char *label, uintptr_t chr)
+{ (void)index; (void)hd; (void)label; (void)chr; }
+static inline void genesis_note_serial_where(const char *where) { (void)where; }
+static inline void genesis_note_serial_ram_ptr(void *ptr, unsigned long addr) { (void)ptr; (void)addr; }
+static inline void genesis_note_apic_id(unsigned long id, void *table) { (void)id; (void)table; }
+static inline void genesis_note_serial_slots(const char *where) { (void)where; }
 #endif
 
 #endif

@@ -19,6 +19,8 @@
 #include "qemu/main-loop.h"
 #include "genesis-fabric.h"
 #include "genesis-serial.h"
+#include "sysemu/sysemu.h"
+#include "chardev/char.h"
 #include "qemu/thread.h"
 #include "qemu/rcu.h"
 #include "sysemu/tcg.h"
@@ -154,6 +156,71 @@ static void genesis_log(const char *event, uint64_t a, uint64_t b)
     }
 }
 
+static uintptr_t genesis_serial_hd_seen;
+
+static void genesis_log_serial_label(const char *where)
+{
+    Chardev *hd = serial_hd(0);
+    if (!genesis_serial_hd_seen && hd) {
+        genesis_serial_hd_seen = (uintptr_t)hd;
+    }
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "label %s hd %lu text %s fills %lu tid %d\n", where,
+                (unsigned long)(uintptr_t)hd,
+                hd && hd->label ? hd->label : "null",
+                (unsigned long)genesis_fills, qemu_get_thread_id());
+        fclose(mirror);
+    }
+}
+
+void genesis_note_serial_where(const char *where)
+{
+    genesis_log_serial_label(where);
+}
+
+extern Chardev ***genesis_serial_hds_slot(void);
+extern int genesis_serial_hds_count(void);
+
+void genesis_note_serial_slots(const char *where)
+{
+    Chardev ***slot = genesis_serial_hds_slot();
+    Chardev **array = slot ? *slot : NULL;
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "slots %s array %lu hd0 %lu count %d\n", where,
+                (unsigned long)(uintptr_t)array,
+                (unsigned long)(uintptr_t)(array ? array[0] : NULL),
+                genesis_serial_hds_count());
+        fclose(mirror);
+    }
+}
+
+void genesis_note_apic_id(unsigned long id, void *table)
+{
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "apic-id %lu table %lu\n", id, (unsigned long)(uintptr_t)table);
+        fclose(mirror);
+    }
+}
+
+void genesis_note_serial_ram_ptr(void *ptr, unsigned long addr)
+{
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        genesis_log_serial_label("after-first-ram-ptr");
+        FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+        if (mirror) {
+            fprintf(mirror, "ram-ptr %lu addr %lu host %lu\n",
+                    (unsigned long)(uintptr_t)ptr, addr,
+                    (unsigned long)(uintptr_t)(genesis_ram_block ? genesis_ram_block->host : NULL));
+            fclose(mirror);
+        }
+    }
+}
+
 EM_JS(int, genesis_ram_io_js, (const char *token_ptr, int op, int page, int count,
                                uint8_t *data, int timeout_ms), {
     let channel;
@@ -283,6 +350,7 @@ void genesis_fabric_load(void)
         genesis_slice_left = 0;
         genesis_log("cpu-ready", 0, 0);
     }
+    genesis_log_serial_label("after-load");
 }
 
 bool genesis_ram_active(void)
@@ -310,10 +378,14 @@ void genesis_ram_register(RAMBlock *block)
         return;
     }
     genesis_ram_block = block;
+    genesis_log_serial_label("before-ram-zero");
     memset(block->host, 0, block->used_length);
+    genesis_log_serial_label("after-ram-zero");
     memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
     memset(genesis_dirty, 0, (genesis_page_count + 7) / 8);
+    genesis_log_serial_label("after-bitmap-zero");
     genesis_log("ram-register", block->used_length, 0);
+    genesis_log_serial_label("after-ram-log");
 }
 
 static bool genesis_bit(uint8_t *map, uint32_t page)
@@ -398,6 +470,21 @@ static void genesis_mark_dirty_range(ram_addr_t offset, hwaddr len)
 
 void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
 {
+    static bool genesis_ensure_logged;
+    bool first_ensure = !genesis_ensure_logged;
+    if (first_ensure) {
+        genesis_ensure_logged = true;
+        genesis_log_serial_label("first-ensure");
+        FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+        if (mirror) {
+            fprintf(mirror, "ensure-args block %lu host %lu used %lu offset %lu len %lu\n",
+                    (unsigned long)(uintptr_t)block,
+                    (unsigned long)(uintptr_t)(block ? block->host : NULL),
+                    (unsigned long)(block ? block->used_length : 0),
+                    (unsigned long)offset, (unsigned long)len);
+            fclose(mirror);
+        }
+    }
     genesis_fabric_load();
     if (!genesis_ram_on) {
         return;
@@ -426,6 +513,9 @@ void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
     /* Conservatively treat ensured pages as dirty so write-back cannot
      * miss stores performed through the TCG TLB fast path. */
     genesis_mark_dirty_range(offset, len);
+    if (first_ensure) {
+        genesis_log_serial_label("first-ensure-done");
+    }
     if ((genesis_fills & 1023) == 0) {
         genesis_log("ram-progress", genesis_fills, genesis_commits);
     }
@@ -677,6 +767,49 @@ void genesis_note_serial(void)
     genesis_diag[GD_SERIAL]++;
 }
 
+static void *genesis_serial_backend;
+
+void genesis_note_serial_bind(int index, uintptr_t hd, const char *label, uintptr_t chr)
+{
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "bind %d hd %lu label %s chr %lu tid %d\n",
+                index, (unsigned long)hd, label ? label : "null",
+                (unsigned long)chr, qemu_get_thread_id());
+        fclose(mirror);
+    }
+}
+
+void genesis_note_serial_realize(uintptr_t state, uintptr_t backend, uintptr_t chr)
+{
+    Chardev *hd = serial_hd(0);
+    genesis_serial_backend = (void *)backend;
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "realize dev %lu be %lu chr %lu hd %lu label %s tid %d\n",
+                (unsigned long)state, (unsigned long)backend, (unsigned long)chr,
+                (unsigned long)(uintptr_t)hd, hd && hd->label ? hd->label : "null",
+                qemu_get_thread_id());
+        fclose(mirror);
+    }
+}
+
+void genesis_note_serial_dev(uintptr_t state, uint8_t byte)
+{
+    uintptr_t live = 0;
+    if (genesis_serial_backend) {
+        live = (uintptr_t)*(void **)genesis_serial_backend;
+    }
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "dev %lu byte %u hd %lu live %lu tid %d\n",
+                (unsigned long)state, byte,
+                (unsigned long)(uintptr_t)serial_hd(0),
+                (unsigned long)live, qemu_get_thread_id());
+        fclose(mirror);
+    }
+}
+
 void genesis_note_serial_ptr(uintptr_t ptr)
 {
     FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
@@ -845,6 +978,16 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     genesis_exec_generation++;
     qemu_mutex_unlock_iothread();
     genesis_log("cpu-provider-exec", id, genesis_exec_generation);
+    {
+        FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+        if (mirror) {
+            uintptr_t live = genesis_serial_backend ? (uintptr_t)*(void **)genesis_serial_backend : 0;
+            fprintf(mirror, "serial_hd0 %lu live %lu tid %d\n",
+                    (unsigned long)(uintptr_t)serial_hd(0),
+                    (unsigned long)live, qemu_get_thread_id());
+            fclose(mirror);
+        }
+    }
 }
 
 static void genesis_run_vcpu(CPUState *cpu, int id)
@@ -952,13 +1095,20 @@ void genesis_cpu_supervise(CPUState *cpu)
         return;
     }
     genesis_publish_ctrl();
-    genesis_start_providers();
-    qemu_mutex_lock(&genesis_exec_lock);
-    genesis_vcpu_cpu = cpu;
-    qemu_cond_broadcast(&genesis_exec_cond);
-    qemu_mutex_unlock(&genesis_exec_lock);
     while (!cpu->unplug) {
-        int owner = genesis_requested_owner();
+        int owner;
+        /* Provider threads call tcg_register_thread(). Starting them from
+         * qemu_init_vcpu races with APIC realize and can overwrite the serial
+         * chardev table before COM1 is bound. */
+        if (!genesis_providers_started && genesis_serial_backend) {
+            genesis_note_serial_where("before-providers");
+            genesis_start_providers();
+            qemu_mutex_lock(&genesis_exec_lock);
+            genesis_vcpu_cpu = cpu;
+            qemu_cond_broadcast(&genesis_exec_cond);
+            qemu_mutex_unlock(&genesis_exec_lock);
+        }
+        owner = genesis_requested_owner();
         if (owner != seen) {
             seen = owner;
             cpu_exit(cpu);
