@@ -1,9 +1,52 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Genesis actual QEMU boot verification</title>
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis Linux console</title>
 <link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+body{margin:0;background:#0c1720;color:#f3f7f9;font:15px/1.45 system-ui}
+header,main{padding:12px 14px}
+h1{font-size:1.25rem;margin:0 0 8px}
+#terminal{height:280px;background:#000;border-radius:10px;overflow:hidden}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:12px 0}
+dt{color:#b2c6d0} dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+button{width:100%;margin:6px 0;padding:12px;border:0;border-radius:10px;background:#78e7ca;color:#082229;font:inherit;font-weight:700}
+button:disabled{opacity:.45}
+#note{color:#b2c6d0}
+details{margin-top:12px}
+pre{white-space:pre-wrap;background:#122633;padding:10px;border-radius:10px;overflow:auto;max-height:180px}
+</style>
+<header>
+<h1>Genesis Linux console</h1>
+<p id="note">Starting the guest. Closing a separate viewer must not stop an owner-hosted guest.</p>
+</header>
+<main>
 <div id="terminal"></div>
-<h1>Genesis QEMU media boot verification</h1>
-<pre id="status">Starting...</pre>
+<dl>
+<dt>Stage</dt><dd id="stage">start</dd>
+<dt>Guest heartbeat</dt><dd id="beat">0</dd>
+<dt>CPU owner</dt><dd id="cpu-owner">—</dd>
+<dt>Provider 0 blocks</dt><dd id="tb0">0</dd>
+<dt>Provider 1 blocks</dt><dd id="tb1">0</dd>
+<dt>CPU grants</dt><dd id="grants">0</dd>
+<dt>RAM fills</dt><dd id="fills">0</dd>
+<dt>RAM commits</dt><dd id="commits">0</dd>
+<dt>RAM replicas</dt><dd id="ram-replicas">—</dd>
+<dt>Storage reads</dt><dd id="reads">0</dd>
+<dt>Storage replicas</dt><dd id="storage-replicas">—</dd>
+</dl>
+<button id="drop-ram" disabled>Evict guest RAM cache</button>
+<button id="lose-ram" disabled>Disconnect two RAM providers</button>
+<button id="repair-ram" disabled>Replace RAM providers</button>
+<button id="lose-cpu" disabled>Disconnect active CPU provider</button>
+<button id="repair-cpu" disabled>Replace CPU provider</button>
+<button id="lose-storage" disabled>Disconnect two storage providers</button>
+<button id="repair-storage" disabled>Repair storage replicas</button>
+<details><summary>Diagnostic JSON</summary><pre id="status">Starting...</pre></details>
+</main>
 <script src="/smoke/fabric-fixture.js"></script>
 <script src="/smoke/mailbox-host.js"></script>
+<script src="/smoke/console.js"></script>
 <script type="module" src="/smoke/run-boot.mjs"></script>
 </html>

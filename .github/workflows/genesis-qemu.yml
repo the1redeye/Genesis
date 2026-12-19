@@ -81,6 +81,8 @@ jobs:
           node ../genesis-ram/test-physical.mjs
           node ../genesis-ram/test-mailbox.mjs
           node ../genesis-cpu/test-fabric.mjs
+          node devices/test-enroll.mjs
+          node devices/test-remote.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
