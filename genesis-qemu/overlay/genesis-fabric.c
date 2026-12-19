@@ -68,8 +68,8 @@ enum {
     GD_HALTED_LIVE, GD_IRQREQ, GD_VCLK, GD_HCLK, GD_PHASE,
     GD_APIC_INIT, GD_APIC_EXPIRY, GD_TIMER_PENDING, GD_MACHINE_READY,
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
-    GD_SUPERVISOR,
-    GD_WORDS = GD_SUPERVISOR + 1
+    GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
+    GD_WORDS = GD_EFLAGS + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -745,6 +745,7 @@ static void genesis_sample_cpu_state(void)
     genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
     genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
     genesis_diag[GD_IRQREQ] = (uint32_t)cpu->interrupt_request;
+    genesis_diag[GD_EFLAGS] = (uint32_t)cpu_env(cpu)->eflags;
     genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
     genesis_diag[GD_CAN_RUN] = cpu_can_run(cpu) ? 1 : 0;
     genesis_diag[GD_CPU_THREAD] = (uint32_t)cpu->thread_id;
@@ -913,6 +914,13 @@ void genesis_note_interrupt(CPUState *cpu)
         return;
     }
     genesis_phase = 6;
+    genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
+    if (cpu->interrupt_request & CPU_INTERRUPT_POLL) {
+        genesis_diag[GD_POLL]++;
+    }
+    if (cpu->interrupt_request & CPU_INTERRUPT_HARD) {
+        genesis_diag[GD_HARDSEEN]++;
+    }
     genesis_diag[GD_IRQMASK] = (uint32_t)cpu->interrupt_request;
     genesis_diag[GD_IRQREQ] = (uint32_t)cpu->interrupt_request;
     genesis_diag[GD_EXITREQ] = (uint32_t)cpu->exit_request;
@@ -1044,6 +1052,7 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     cpu->thread_id = qemu_get_thread_id();
     cpu->neg.can_do_io = true;
     current_cpu = cpu;
+    genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
     genesis_running_owner = id;
     genesis_owner_index = id;
     genesis_exec_generation++;
@@ -1071,6 +1080,14 @@ static void genesis_run_vcpu(CPUState *cpu, int id)
         if (genesis_requested_owner() != id) {
             break;
         }
+        if (!qemu_cpu_is_self(cpu)) {
+            /* APIC timer delivery raises CPU_INTERRUPT_POLL unless the
+             * executing thread is cpu->thread. Rebind before guest IRQs. */
+            qemu_thread_get_self(cpu->thread);
+            cpu->thread_id = qemu_get_thread_id();
+            current_cpu = cpu;
+        }
+        genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
         if (cpu_can_run(cpu)) {
             int r;
             qemu_mutex_unlock_iothread();
