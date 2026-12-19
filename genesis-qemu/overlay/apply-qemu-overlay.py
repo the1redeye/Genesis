@@ -279,4 +279,29 @@ if 'if (!genesis_cpu_active())' not in mt:
         raise SystemExit('Unexpected wasm32 init site')
     mttcg.write_text(mt.replace(old_init,
         '    if (!genesis_cpu_active()) {\n        init_wasm32();\n    }\n', 1))
+serial=root/'hw/char/serial.c'
+serial_src=serial.read_text()
+if 'genesis-fabric.h' in serial_src:
+    serial_src=serial_src.replace('#include "genesis-fabric.h"\n', '')
+if 'extern void genesis_note_serial' not in serial_src:
+    serial_src=serial_src.replace('#include "qemu/osdep.h"\n',
+        '#include "qemu/osdep.h"\n#ifdef __EMSCRIPTEN__\nextern void genesis_note_serial(void);\n#endif\n', 1)
+if 'genesis_note_serial();' not in serial_src:
+    serial_src=serial_src.replace('#include "qemu/osdep.h"\n',
+        '#include "qemu/osdep.h"\n#ifdef __EMSCRIPTEN__\nextern void genesis_note_serial(void);\n#endif\n', 1)
+    old_serial='            int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);'
+    new_serial='''#ifdef __EMSCRIPTEN__
+            genesis_note_serial();
+#endif
+            int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
+#ifdef __EMSCRIPTEN__
+            genesis_note_serial_rc(rc);
+            genesis_note_serial_chr(s->chr.chr != NULL);
+            genesis_note_serial_ptr((uintptr_t)s->chr.chr);
+#endif'''
+    if serial_src.count(old_serial)!=1:
+        raise SystemExit('Unexpected serial transmit site')
+    serial.write_text(serial_src.replace(old_serial, new_serial, 1))
+elif '#include "genesis-fabric.h"' not in serial_src:
+    serial.write_text(serial_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)

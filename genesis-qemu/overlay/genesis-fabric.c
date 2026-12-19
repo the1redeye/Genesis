@@ -57,8 +57,8 @@ enum {
     GD_IRQ, GD_TIMER, GD_DIRTY, GD_RESIDENT, GD_EXEC_PROVIDER,
     GD_PROVIDER_TB0, GD_PROVIDER_BEAT0 = GD_PROVIDER_TB0 + 4,
     GD_EXEC_RET = GD_PROVIDER_BEAT0 + 4, GD_IRQMASK, GD_EXITREQ, GD_HALTED,
-    GD_BEFORE, GD_EIP,
-    GD_WORDS = GD_EIP + 1
+    GD_BEFORE, GD_EIP, GD_SERIAL,
+    GD_WORDS = GD_SERIAL + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -669,6 +669,34 @@ static void genesis_cpu_restore(CPUState *cpu)
     genesis_cpu_io(2, genesis_snap, (int)genesis_snap_len);
     genesis_unpack(cpu, genesis_snap, genesis_snap_len);
     genesis_log("cpu-restore", genesis_epochs, genesis_tb);
+}
+
+void genesis_note_serial(void)
+{
+    genesis_diag[GD_SERIAL]++;
+}
+
+void genesis_note_serial_ptr(uintptr_t ptr)
+{
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "chr %lu\n", (unsigned long)ptr);
+        fclose(mirror);
+    }
+}
+
+void genesis_note_serial_chr(int connected)
+{
+    genesis_diag[GD_SERIAL] += connected ? 0 : 1000000;
+}
+
+void genesis_note_serial_rc(int rc)
+{
+    FILE *mirror = fopen("/genesis-serial-mirror.log", "a");
+    if (mirror) {
+        fprintf(mirror, "%d %d\n", rc, errno);
+        fclose(mirror);
+    }
 }
 
 void genesis_note_exitcheck(CPUState *cpu)
