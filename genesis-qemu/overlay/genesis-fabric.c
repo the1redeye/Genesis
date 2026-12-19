@@ -1158,9 +1158,14 @@ void genesis_cpu_before_tb(CPUState *cpu)
         genesis_slice_left = GENESIS_CPU_SLICE;
     }
     if (genesis_owner_index != genesis_tls_provider) {
-        error_report("Genesis lease owner %d is not the executing provider %d",
-                     genesis_owner_index, genesis_tls_provider);
-        abort();
+        /* The fabric owner can move before this provider leaves the vCPU.
+         * Drop the unused slice and hand the shared TCG context to the
+         * replacement instead of executing under another provider's lease. */
+        genesis_slice_left = 0;
+        genesis_transfer_pending = true;
+        cpu_exit(cpu);
+        genesis_log("cpu-lease-handoff", genesis_tls_provider, genesis_owner_index);
+        return;
     }
     genesis_phase = 2;
     genesis_diag[GD_LIVE_EIP] = (uint32_t)cpu_env(cpu)->eip;
