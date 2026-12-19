@@ -70,8 +70,8 @@ enum {
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
     GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
     GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
-    GD_TIMER_HANDLER, GD_EXITCHECK, GD_CLEARED,
-    GD_WORDS = GD_CLEARED + 1
+    GD_TIMER_HANDLER,     GD_EXITCHECK, GD_CLEARED, GD_EXCP,
+    GD_WORDS = GD_EXCP + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -748,6 +748,7 @@ static void genesis_sample_cpu_state(void)
     genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
     genesis_diag[GD_IRQREQ] = (uint32_t)cpu->interrupt_request;
     genesis_diag[GD_EFLAGS] = (uint32_t)cpu_env(cpu)->eflags;
+    genesis_diag[GD_EXCP] = (uint32_t)cpu->exception_index;
     genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
     genesis_diag[GD_CAN_RUN] = cpu_can_run(cpu) ? 1 : 0;
     genesis_diag[GD_CPU_THREAD] = (uint32_t)cpu->thread_id;
