@@ -634,6 +634,16 @@ if 'genesis_note_gen' not in lookup_exec:
         raise SystemExit('Unexpected TB generation site')
     cpu_exec.write_text(lookup_exec.replace(old_gen, new_gen, 1))
 mt=mttcg.read_text()
+if 'genesis_cpu_active()) {\n        tcg_register_thread' not in mt and 'if (!genesis_cpu_active()) {\n        tcg_register_thread();' not in mt:
+    old_reg='    tcg_register_thread();\n'
+    new_reg='''    if (!genesis_cpu_active()) {
+        tcg_register_thread();
+    }
+'''
+    if mt.count(old_reg)!=1:
+        raise SystemExit('Unexpected TCG thread registration site')
+    mttcg.write_text(mt.replace(old_reg, new_reg, 1))
+    mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'
     if mt.count(old_init)!=1:

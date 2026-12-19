@@ -27,6 +27,7 @@
 #include "qemu/notify.h"
 #include "sysemu/tcg.h"
 #include "tcg/wasm32.h"
+#include "tcg/tcg.h"
 #include "hw/i386/apic_internal.h"
 #include "target/i386/cpu.h"
 int tcg_cpus_exec(CPUState *cpu);
@@ -93,6 +94,8 @@ static CPUState *genesis_sample_cpu;
 static uint32_t genesis_phase;
 static uint32_t genesis_wakeups;
 static uint32_t genesis_supervisor_beats;
+static TCGContext *genesis_shared_tcg;
+static bool genesis_tcg_registered;
 static int genesis_running_owner = -1;
 static void genesis_on_machine_init_done(Notifier *notifier, void *data);
 static CPUState *genesis_exec_cpu;
@@ -1252,7 +1255,18 @@ static void *genesis_provider_main(void *arg)
     genesis_tls_provider = id;
     genesis_listen_cmd();
     rcu_register_thread();
-    tcg_register_thread();
+    /* One guest vCPU means one TCG context and one code region. Extra
+     * registrations overflow tcg_ctxs and leave later allocations unable
+     * to grow after the first region fills. */
+    qemu_mutex_lock(&genesis_exec_lock);
+    if (!genesis_tcg_registered) {
+        tcg_register_thread();
+        genesis_shared_tcg = tcg_ctx;
+        genesis_tcg_registered = true;
+    } else {
+        tcg_ctx = genesis_shared_tcg;
+    }
+    qemu_mutex_unlock(&genesis_exec_lock);
     genesis_log("cpu-provider-ready", id, 0);
     for (;;) {
         CPUState *cpu;
