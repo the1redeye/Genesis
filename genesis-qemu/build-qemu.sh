@@ -59,6 +59,8 @@ cp "$SRC/COPYING" "$STAGE/QEMU-COPYING"
 cp "$ROOT/overlay/genesis-iso.c" "$STAGE/genesis-iso.c"
 cp "$ROOT/../genesis-storage/qemu/genesis-disk.c" "$STAGE/genesis-disk.c"
 cp "$ROOT/overlay/apply-qemu-overlay.py" "$STAGE/apply-qemu-overlay.py"
+cp "$ROOT/overlay/genesis-fabric.c" "$STAGE/genesis-fabric.c"
+cp "$ROOT/overlay/genesis-fabric.h" "$STAGE/genesis-fabric.h"
 printf '%s\n%s\n' "$REPO" "$COMMIT" > "$STAGE/QEMU-SOURCE.txt"
 python3 - "$STAGE" <<'PY'
 from pathlib import Path
@@ -70,6 +72,10 @@ assert (p/'qemu-system-x86_64.worker.js').stat().st_size>0
 assert b'genesis-iso-v145:' in (p/'out.js').read_bytes(), 'Genesis import was not linked'
 assert b'genesis-iso-read-v146' in (p/'out.js').read_bytes(), 'Direct browser mailbox import was not linked'
 assert b'genesis-disk-io-v146' in (p/'out.js').read_bytes(), 'Writable disk import was not linked'
+assert b'genesis-ram-io-v147' in (p/'out.js').read_bytes(), 'Genesis RAM mailbox import was not linked'
+assert b'genesis-cpu-io-v147' in (p/'out.js').read_bytes(), 'Genesis CPU mailbox import was not linked'
+assert b'genesis-fabric-diag-v147' in (p/'out.js').read_bytes(), 'Genesis fabric diagnostics were not linked'
+assert b'cpu-provider-ready' in (p/'qemu-system-x86_64.wasm').read_bytes() or b'cpu-provider-ready' in (p/'out.js').read_bytes(), 'CPU provider execution threads were not linked'
 PY
 (cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 # Keep a previously successful runtime intact until all checks finish.

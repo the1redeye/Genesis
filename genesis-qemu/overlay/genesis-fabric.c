@@ -1,0 +1,901 @@
+/* Genesis V147: provider-backed guest physical RAM and CPU leases.
+ * Guest RAM stays in a local RAMBlock cache. Pages are filled from and
+ * committed to Genesis RAM providers. CPU translation blocks execute only
+ * while a Genesis CPU provider lease is held; architectural checkpoints are
+ * replicated to CPU providers.
+ */
+#include "qemu/osdep.h"
+#include "qemu/error-report.h"
+#include "qapi/error.h"
+#include "exec/cpu-common.h"
+#include "exec/memory.h"
+#include "exec/ram_addr.h"
+#include "exec/exec-all.h"
+#include "exec/cpu-all.h"
+#include "exec/tb-flush.h"
+#include "tcg/startup.h"
+#include "hw/core/cpu.h"
+#include "sysemu/cpus.h"
+#include "qemu/main-loop.h"
+#include "genesis-fabric.h"
+#include "qemu/thread.h"
+#include "qemu/rcu.h"
+#include "sysemu/tcg.h"
+#include "tcg/wasm32.h"
+int tcg_cpus_exec(CPUState *cpu);
+#include "exec/exec-all.h"
+#include <emscripten.h>
+#include <emscripten/threading.h>
+
+#define GENESIS_PAGE 4096
+#define GENESIS_BATCH 8
+#define GENESIS_TIMEOUT_MS 30000
+#define GENESIS_CPU_SLICE 1024
+#define GENESIS_SNAP_MAX 16384
+
+static RAMBlock *genesis_ram_block;
+static uint32_t genesis_page_count;
+static uint8_t *genesis_resident;
+static uint8_t *genesis_dirty;
+static char genesis_ram_token[33];
+static char genesis_cpu_token[33];
+static bool genesis_ram_on;
+static bool genesis_cpu_on;
+static bool genesis_loaded;
+static uint64_t genesis_fills, genesis_commits, genesis_tb, genesis_epochs;
+static uint32_t genesis_slice_left;
+static uint8_t genesis_snap[GENESIS_SNAP_MAX];
+static uint32_t genesis_snap_len;
+
+/* Live diagnostics. The page reads this SharedArrayBuffer; the CPU provider
+ * thread updates it without touching the guest filesystem. */
+enum {
+    GD_MAGIC = 0, GD_OWNER, GD_LEASE_HELD, GD_GRANTS, GD_RELEASES,
+    GD_RAM_FILL_OUT, GD_RAM_WB_OUT, GD_RAM_REQ, GD_RAM_RESP,
+    GD_CPU_REQ, GD_CPU_RESP, GD_WAIT, GD_NOTIFY, GD_WAIT_THREAD,
+    GD_LOCK_OWNER, GD_LOCK_WAITER, GD_CIRCULAR, GD_TB, GD_EPOCH,
+    GD_IRQ, GD_TIMER, GD_DIRTY, GD_RESIDENT, GD_EXEC_PROVIDER,
+    GD_PROVIDER_TB0, GD_PROVIDER_BEAT0 = GD_PROVIDER_TB0 + 4,
+    GD_EXEC_RET = GD_PROVIDER_BEAT0 + 4, GD_IRQMASK, GD_EXITREQ, GD_HALTED,
+    GD_BEFORE,
+    GD_WORDS = GD_BEFORE + 1
+};
+static uint32_t genesis_diag[GD_WORDS];
+static int genesis_owner_index;
+static uint32_t genesis_ram_req, genesis_ram_resp, genesis_cpu_req, genesis_cpu_resp;
+static uint32_t genesis_waits, genesis_notifies;
+static int genesis_lock_owner = -1;
+static int genesis_waiter_thread = -1;
+
+#define GENESIS_CPU_PROVIDERS 4
+static QemuMutex genesis_exec_lock;
+static QemuCond genesis_exec_cond;
+static bool genesis_exec_sync_ready;
+static QemuThread genesis_provider_threads[GENESIS_CPU_PROVIDERS];
+static bool genesis_providers_started;
+static CPUState *genesis_exec_cpu;
+static int genesis_exec_kind;
+static int genesis_exec_result;
+static int genesis_exec_state; /* 0 idle, 1 requested, 2 running, 3 done */
+static int genesis_exec_owner;
+static uint64_t genesis_provider_tb[GENESIS_CPU_PROVIDERS];
+static uint64_t genesis_provider_beat[GENESIS_CPU_PROVIDERS];
+static int genesis_tls_provider = -1;
+static bool genesis_transfer_pending;
+
+static int genesis_thread_id(void)
+{
+    return genesis_tls_provider >= 0 ? genesis_tls_provider : 100;
+}
+
+EM_JS(void, genesis_publish_cmd, (void), {
+    if (typeof DedicatedWorkerGlobalScope !== 'undefined' &&
+        globalThis instanceof DedicatedWorkerGlobalScope && !globalThis.genesisCmd) {
+        const sab = new SharedArrayBuffer(16);
+        globalThis.genesisCmd = new Int32Array(sab);
+        globalThis.postMessage({cmd:'genesis-fabric-cmd-v147', buffer:sab});
+    }
+});
+
+EM_JS(void, genesis_listen_cmd, (void), {
+    if (globalThis.genesisCmdListen) return;
+    globalThis.genesisCmdListen = true;
+    globalThis.addEventListener('message', event => {
+        const m = event.data;
+        if (m && m.cmd === 'genesis-fabric-cmd-set' && m.buffer instanceof SharedArrayBuffer) {
+            globalThis.genesisCmd = new Int32Array(m.buffer);
+        }
+    });
+});
+
+EM_JS(void, genesis_publish_ctrl, (void), {
+    if (typeof DedicatedWorkerGlobalScope !== 'undefined' &&
+        globalThis instanceof DedicatedWorkerGlobalScope && !globalThis.genesisCtrl) {
+        const sab = new SharedArrayBuffer(16);
+        globalThis.genesisCtrl = new Int32Array(sab);
+        globalThis.postMessage({cmd:'genesis-fabric-ctrl-v147', buffer:sab});
+    }
+});
+
+EM_JS(int, genesis_cmd_owner, (void), {
+    const ctrl = globalThis.genesisCtrl;
+    if (!ctrl) return 0;
+    return Atomics.load(ctrl, 0) | 0;
+});
+
+EM_JS(int, genesis_take_cmd, (void), {
+    const cmd = globalThis.genesisCmd;
+    if (!cmd) return 0;
+    return Atomics.exchange(cmd, 0, 0);
+});
+
+EM_JS(void, genesis_publish_diag, (const uint32_t *words, int count), {
+    if (typeof DedicatedWorkerGlobalScope === 'undefined' ||
+        !(globalThis instanceof DedicatedWorkerGlobalScope)) return;
+    if (!globalThis.genesisDiag) {
+        const sab = new SharedArrayBuffer(count * 4);
+        globalThis.genesisDiag = new Int32Array(sab);
+        globalThis.postMessage({cmd:'genesis-fabric-diag-v147', buffer:sab});
+    }
+    const view = globalThis.genesisDiag;
+    const src = words >>> 0;
+    for (let i = 0; i < count; i++) {
+        Atomics.store(view, i, HEAP32[(src >> 2) + i] | 0);
+    }
+});
+
+static void genesis_log(const char *event, uint64_t a, uint64_t b)
+{
+    FILE *log = fopen("/genesis-fabric.log", "a");
+    if (log) {
+        fprintf(log, "GENESIS_FABRIC %s %" PRIu64 " %" PRIu64 "\n", event, a, b);
+        fclose(log);
+    }
+}
+
+EM_JS(int, genesis_ram_io_js, (const char *token_ptr, int op, int page, int count,
+                               uint8_t *data, int timeout_ms), {
+    let channel;
+    try {
+        const tp = token_ptr >>> 0, ptr = data >>> 0, bytes = count * 4096;
+        if (tp > HEAPU8.length || 33 > HEAPU8.length - tp || HEAPU8[tp + 32] !== 0) return -5;
+        const token = String.fromCharCode(...HEAPU8.subarray(tp, tp + 32));
+        if (!/^[0-9a-f]{32}$/.test(token) || typeof window !== 'undefined' ||
+            (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated) ||
+            (op !== 0 && op !== 1) || !Number.isInteger(page) || page < 0 ||
+            !Number.isInteger(count) || count < 1 || count > 8 ||
+            ptr > HEAPU8.length || bytes > HEAPU8.length - ptr) return -5;
+        const buffer = new SharedArrayBuffer(4 + bytes);
+        const flag = new Int32Array(buffer, 0, 1);
+        if (op === 1) new Uint8Array(buffer, 4).set(HEAPU8.subarray(ptr, ptr + bytes));
+        const message = {cmd:'genesis-ram-io-v147', token:token,
+                         op: op === 0 ? 'fill' : 'commit', page:page, count:count, buffer:buffer};
+        if (typeof DedicatedWorkerGlobalScope !== 'undefined' &&
+            globalThis instanceof DedicatedWorkerGlobalScope) {
+            globalThis.postMessage(message);
+        } else {
+            channel = new BroadcastChannel('genesis-ram-v147:' + token);
+            channel.postMessage(message);
+        }
+        Atomics.wait(flag, 0, 0, timeout_ms);
+        if (Atomics.compareExchange(flag, 0, 0, -2) === 0) return -110;
+        if (Atomics.load(flag, 0) !== 1) return -5;
+        if (op === 0) {
+            if (ptr > HEAPU8.length || bytes > HEAPU8.length - ptr) return -5;
+            HEAPU8.set(new Uint8Array(buffer, 4), ptr);
+        }
+        return 0;
+    } catch (e) { return -5; }
+    finally { if (channel) channel.close(); }
+});
+
+EM_JS(int, genesis_cpu_io_js, (const char *token_ptr, int op, uint8_t *data,
+                               int length, int timeout_ms), {
+    let channel;
+    try {
+        const tp = token_ptr >>> 0, ptr = data >>> 0;
+        if (tp > HEAPU8.length || 33 > HEAPU8.length - tp || HEAPU8[tp + 32] !== 0) return -5;
+        const token = String.fromCharCode(...HEAPU8.subarray(tp, tp + 32));
+        if (!/^[0-9a-f]{32}$/.test(token) || typeof window !== 'undefined' ||
+            (typeof crossOriginIsolated !== 'undefined' && !crossOriginIsolated) ||
+            op < 0 || op > 2 || !Number.isInteger(length) || length < 0 || length > 16384 ||
+            (length && (ptr > HEAPU8.length || length > HEAPU8.length - ptr))) return -5;
+        const buffer = new SharedArrayBuffer(4 + Math.max(length, 16));
+        const flag = new Int32Array(buffer, 0, 1);
+        if (op === 1 && length) new Uint8Array(buffer, 4).set(HEAPU8.subarray(ptr, ptr + length));
+        const message = {cmd:'genesis-cpu-io-v147', token:token,
+                         op:['grant','commit','restore'][op], buffer:buffer};
+        if (typeof DedicatedWorkerGlobalScope !== 'undefined' &&
+            globalThis instanceof DedicatedWorkerGlobalScope) {
+            globalThis.postMessage(message);
+        } else {
+            channel = new BroadcastChannel('genesis-cpu-v147:' + token);
+            channel.postMessage(message);
+        }
+        Atomics.wait(flag, 0, 0, timeout_ms);
+        if (Atomics.compareExchange(flag, 0, 0, -2) === 0) return -110;
+        if (Atomics.load(flag, 0) !== 1) return -5;
+        if (op === 0 && length >= 8) {
+            HEAPU8.set(new Uint8Array(buffer, 4, Math.min(length, 16)), ptr);
+        }
+        if (op === 2 && length) {
+            if (ptr > HEAPU8.length || length > HEAPU8.length - ptr) return -5;
+            HEAPU8.set(new Uint8Array(buffer, 4, length), ptr);
+        }
+        return 0;
+    } catch (e) { return -5; }
+    finally { if (channel) channel.close(); }
+});
+
+static bool genesis_token_ok(const char *token)
+{
+    if (!token || strlen(token) != 32) {
+        return false;
+    }
+    for (int i = 0; i < 32; i++) {
+        if (!g_ascii_isxdigit(token[i]) || g_ascii_isupper(token[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void genesis_fabric_load(void)
+{
+    if (genesis_loaded) {
+        return;
+    }
+    genesis_loaded = true;
+    FILE *f = fopen("/genesis-fabric.cfg", "r");
+    if (!f) {
+        return;
+    }
+    char line[96];
+    unsigned pages = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (g_str_has_prefix(line, "ram=")) {
+            g_strstrip(line + 4);
+            if (genesis_token_ok(line + 4)) {
+                memcpy(genesis_ram_token, line + 4, 32);
+                genesis_ram_token[32] = 0;
+            }
+        } else if (g_str_has_prefix(line, "cpu=")) {
+            g_strstrip(line + 4);
+            if (genesis_token_ok(line + 4)) {
+                memcpy(genesis_cpu_token, line + 4, 32);
+                genesis_cpu_token[32] = 0;
+            }
+        } else if (g_str_has_prefix(line, "pages=")) {
+            pages = (unsigned)strtoul(line + 6, NULL, 10);
+        }
+    }
+    fclose(f);
+    if (genesis_ram_token[0] && pages > 0 && pages <= 65536) {
+        genesis_page_count = pages;
+        genesis_resident = g_malloc0((pages + 7) / 8);
+        genesis_dirty = g_malloc0((pages + 7) / 8);
+        genesis_ram_on = true;
+        genesis_log("ram-ready", pages, 0);
+    }
+    if (genesis_cpu_token[0]) {
+        genesis_cpu_on = true;
+        genesis_slice_left = 0;
+        genesis_log("cpu-ready", 0, 0);
+    }
+}
+
+bool genesis_ram_active(void)
+{
+    genesis_fabric_load();
+    return genesis_ram_on;
+}
+
+bool genesis_cpu_active(void)
+{
+    genesis_fabric_load();
+    return genesis_cpu_on;
+}
+
+void genesis_ram_register(RAMBlock *block)
+{
+    genesis_fabric_load();
+    if (!genesis_ram_on || !block || !block->host) {
+        return;
+    }
+    if (block->used_length != (ram_addr_t)genesis_page_count * GENESIS_PAGE) {
+        return;
+    }
+    if (genesis_ram_block == block) {
+        return;
+    }
+    genesis_ram_block = block;
+    memset(block->host, 0, block->used_length);
+    memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
+    memset(genesis_dirty, 0, (genesis_page_count + 7) / 8);
+    genesis_log("ram-register", block->used_length, 0);
+}
+
+static bool genesis_bit(uint8_t *map, uint32_t page)
+{
+    return map[page >> 3] & (1u << (page & 7));
+}
+
+static void genesis_set(uint8_t *map, uint32_t page)
+{
+    map[page >> 3] |= (1u << (page & 7));
+}
+
+static void genesis_clear(uint8_t *map, uint32_t page)
+{
+    map[page >> 3] &= ~(1u << (page & 7));
+}
+
+static void genesis_writeback_range(uint32_t page, uint32_t count)
+{
+    uint8_t *src = genesis_ram_block->host + (ram_addr_t)page * GENESIS_PAGE;
+    genesis_ram_req++;
+    genesis_waits++;
+    genesis_diag[GD_RAM_WB_OUT] = 1;
+    genesis_diag[GD_WAIT_THREAD] = genesis_thread_id();
+    if (genesis_ram_io_js(genesis_ram_token, 1, (int)page, (int)count, src, GENESIS_TIMEOUT_MS) != 0) {
+        error_report("Genesis RAM commit failed for page %u", page);
+        abort();
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        genesis_clear(genesis_dirty, page + i);
+    }
+    genesis_commits += count;
+    genesis_ram_resp++;
+    genesis_notifies++;
+    genesis_diag[GD_RAM_WB_OUT] = 0;
+    genesis_diag[GD_WAIT_THREAD] = -1;
+}
+
+static void genesis_fill_page(uint32_t page)
+{
+    uint32_t count = 1;
+    while (count < GENESIS_BATCH && page + count < genesis_page_count &&
+           !genesis_bit(genesis_resident, page + count)) {
+        count++;
+    }
+    uint8_t *dst = genesis_ram_block->host + (ram_addr_t)page * GENESIS_PAGE;
+    genesis_ram_req++;
+    genesis_waits++;
+    genesis_diag[GD_RAM_FILL_OUT] = 1;
+    genesis_diag[GD_WAIT_THREAD] = genesis_thread_id();
+    if (genesis_ram_io_js(genesis_ram_token, 0, (int)page, (int)count, dst, GENESIS_TIMEOUT_MS) != 0) {
+        error_report("Genesis RAM fill failed for page %u", page);
+        abort();
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        genesis_set(genesis_resident, page + i);
+        /* Prefetched neighbors can be modified through an already
+         * installed TLB entry, so treat every filled page as dirty. */
+        genesis_set(genesis_dirty, page + i);
+    }
+    genesis_fills += count;
+    genesis_ram_resp++;
+    genesis_notifies++;
+    genesis_diag[GD_RAM_FILL_OUT] = 0;
+    genesis_diag[GD_WAIT_THREAD] = -1;
+}
+
+static void genesis_mark_dirty_range(ram_addr_t offset, hwaddr len)
+{
+    if (!len) {
+        return;
+    }
+    ram_addr_t start = offset & ~(ram_addr_t)(GENESIS_PAGE - 1);
+    ram_addr_t end = offset + len;
+    for (ram_addr_t cur = start; cur < end; cur += GENESIS_PAGE) {
+        uint32_t page = cur / GENESIS_PAGE;
+        if (page < genesis_page_count && genesis_bit(genesis_resident, page)) {
+            genesis_set(genesis_dirty, page);
+        }
+    }
+}
+
+void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
+{
+    genesis_fabric_load();
+    if (!genesis_ram_on) {
+        return;
+    }
+    if (!genesis_ram_block) {
+        genesis_ram_register(block);
+    }
+    if (!genesis_ram_block || block != genesis_ram_block || !len) {
+        return;
+    }
+    if (offset >= block->used_length) {
+        return;
+    }
+    if (len > block->used_length - offset) {
+        len = block->used_length - offset;
+    }
+    ram_addr_t start = offset & ~(ram_addr_t)(GENESIS_PAGE - 1);
+    ram_addr_t end = offset + len;
+    for (ram_addr_t cur = start; cur < end; ) {
+        uint32_t page = cur / GENESIS_PAGE;
+        if (!genesis_bit(genesis_resident, page)) {
+            genesis_fill_page(page);
+        }
+        cur = ((ram_addr_t)page + 1) * GENESIS_PAGE;
+    }
+    /* Conservatively treat ensured pages as dirty so write-back cannot
+     * miss stores performed through the TCG TLB fast path. */
+    genesis_mark_dirty_range(offset, len);
+    if ((genesis_fills & 1023) == 0) {
+        genesis_log("ram-progress", genesis_fills, genesis_commits);
+    }
+}
+
+void genesis_ram_ensure_ptr(void *host, hwaddr len)
+{
+    if (!genesis_ram_active() || !genesis_ram_block || !host) {
+        return;
+    }
+    uint8_t *p = host;
+    if (p < genesis_ram_block->host ||
+        p >= genesis_ram_block->host + genesis_ram_block->used_length) {
+        return;
+    }
+    genesis_ram_ensure(genesis_ram_block, p - genesis_ram_block->host, len ? len : 1);
+}
+
+static void genesis_writeback_all(void)
+{
+    if (!genesis_ram_on || !genesis_ram_block) {
+        return;
+    }
+    for (uint32_t page = 0; page < genesis_page_count; ) {
+        if (!genesis_bit(genesis_resident, page) || !genesis_bit(genesis_dirty, page)) {
+            page++;
+            continue;
+        }
+        uint32_t count = 1;
+        while (count < GENESIS_BATCH && page + count < genesis_page_count &&
+               genesis_bit(genesis_resident, page + count) &&
+               genesis_bit(genesis_dirty, page + count)) {
+            count++;
+        }
+        genesis_writeback_range(page, count);
+        page += count;
+    }
+    genesis_log("ram-writeback", genesis_commits, genesis_fills);
+}
+
+static void genesis_drop_cache(CPUState *cpu)
+{
+    CPUState *it;
+    bool unlock = !qemu_mutex_iothread_locked();
+    if (unlock) {
+        qemu_mutex_lock_iothread();
+    }
+    genesis_lock_owner = genesis_thread_id();
+    genesis_writeback_all();
+    if (genesis_ram_block) {
+        for (uint32_t page = 0; page < genesis_page_count; page++) {
+            uint8_t saved[GENESIS_PAGE];
+            uint8_t *src;
+            if (!genesis_bit(genesis_resident, page)) {
+                continue;
+            }
+            src = genesis_ram_block->host + (ram_addr_t)page * GENESIS_PAGE;
+            memcpy(saved, src, GENESIS_PAGE);
+            if (genesis_ram_io_js(genesis_ram_token, 0, (int)page, 1, src, GENESIS_TIMEOUT_MS) != 0 ||
+                memcmp(saved, src, GENESIS_PAGE) != 0) {
+                error_report("Genesis RAM verify failed for page %u", page);
+                abort();
+            }
+        }
+        memset(genesis_ram_block->host, 0, genesis_ram_block->used_length);
+    }
+    memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
+    memset(genesis_dirty, 0, (genesis_page_count + 7) / 8);
+    CPU_FOREACH(it) {
+        tlb_flush(it);
+    }
+    genesis_lock_owner = -1;
+    if (unlock) {
+        qemu_mutex_unlock_iothread();
+    }
+    /* tb_flush() from the vCPU thread can wait for that same thread to
+     * reach a safe point. TLB flush is sufficient here: later RAM fills
+     * repopulate the cache before the next data access. */
+    genesis_log("ram-drop", genesis_fills, genesis_commits);
+}
+
+static uint32_t genesis_pack(CPUState *cpu, uint8_t *out)
+{
+    CPUArchState *env = cpu_env(cpu);
+    uint32_t n = 0;
+#define PUT(v) do { memcpy(out + n, &(v), sizeof(v)); n += sizeof(v); } while (0)
+    uint32_t magic = 0x55504347;
+    PUT(magic);
+    PUT(cpu->exception_index);
+    PUT(cpu->interrupt_request);
+    PUT(cpu->halted);
+    for (int i = 0; i < CPU_NB_REGS; i++) {
+        PUT(env->regs[i]);
+    }
+    PUT(env->eip);
+    PUT(env->eflags);
+    PUT(env->cc_dst); PUT(env->cc_src); PUT(env->cc_src2);
+    PUT(env->cc_op); PUT(env->df); PUT(env->hflags); PUT(env->hflags2);
+    for (int i = 0; i < 6; i++) {
+        PUT(env->segs[i].selector); PUT(env->segs[i].base);
+        PUT(env->segs[i].limit); PUT(env->segs[i].flags);
+    }
+    PUT(env->ldt.selector); PUT(env->ldt.base); PUT(env->ldt.limit); PUT(env->ldt.flags);
+    PUT(env->tr.selector); PUT(env->tr.base); PUT(env->tr.limit); PUT(env->tr.flags);
+    PUT(env->gdt.base); PUT(env->gdt.limit);
+    PUT(env->idt.base); PUT(env->idt.limit);
+    for (int i = 0; i < 5; i++) {
+        PUT(env->cr[i]);
+    }
+    PUT(env->efer); PUT(env->a20_mask);
+    PUT(env->fpstt); PUT(env->fpus); PUT(env->fpuc);
+    memcpy(out + n, env->fptags, sizeof(env->fptags)); n += sizeof(env->fptags);
+    memcpy(out + n, env->fpregs, sizeof(env->fpregs)); n += sizeof(env->fpregs);
+    PUT(env->mxcsr);
+    memcpy(out + n, env->xmm_regs, sizeof(env->xmm_regs)); n += sizeof(env->xmm_regs);
+    PUT(env->sysenter_cs); PUT(env->sysenter_esp); PUT(env->sysenter_eip); PUT(env->star);
+#ifdef TARGET_X86_64
+    PUT(env->lstar); PUT(env->cstar); PUT(env->fmask); PUT(env->kernelgsbase);
+#endif
+    PUT(env->xcr0);
+#undef PUT
+    g_assert(n <= GENESIS_SNAP_MAX);
+    return n;
+}
+
+static void genesis_unpack(CPUState *cpu, const uint8_t *in, uint32_t len)
+{
+    CPUArchState *env = cpu_env(cpu);
+    uint32_t n = 0;
+#define GET(v) do { memcpy(&(v), in + n, sizeof(v)); n += sizeof(v); } while (0)
+    uint32_t magic = 0;
+    GET(magic);
+    g_assert(magic == 0x55504347);
+    GET(cpu->exception_index);
+    GET(cpu->interrupt_request);
+    GET(cpu->halted);
+    for (int i = 0; i < CPU_NB_REGS; i++) {
+        GET(env->regs[i]);
+    }
+    GET(env->eip);
+    GET(env->eflags);
+    GET(env->cc_dst); GET(env->cc_src); GET(env->cc_src2);
+    GET(env->cc_op); GET(env->df); GET(env->hflags); GET(env->hflags2);
+    for (int i = 0; i < 6; i++) {
+        GET(env->segs[i].selector); GET(env->segs[i].base);
+        GET(env->segs[i].limit); GET(env->segs[i].flags);
+    }
+    GET(env->ldt.selector); GET(env->ldt.base); GET(env->ldt.limit); GET(env->ldt.flags);
+    GET(env->tr.selector); GET(env->tr.base); GET(env->tr.limit); GET(env->tr.flags);
+    GET(env->gdt.base); GET(env->gdt.limit);
+    GET(env->idt.base); GET(env->idt.limit);
+    for (int i = 0; i < 5; i++) {
+        GET(env->cr[i]);
+    }
+    GET(env->efer); GET(env->a20_mask);
+    GET(env->fpstt); GET(env->fpus); GET(env->fpuc);
+    memcpy(env->fptags, in + n, sizeof(env->fptags)); n += sizeof(env->fptags);
+    memcpy(env->fpregs, in + n, sizeof(env->fpregs)); n += sizeof(env->fpregs);
+    GET(env->mxcsr);
+    memcpy(env->xmm_regs, in + n, sizeof(env->xmm_regs)); n += sizeof(env->xmm_regs);
+    GET(env->sysenter_cs); GET(env->sysenter_esp); GET(env->sysenter_eip); GET(env->star);
+#ifdef TARGET_X86_64
+    GET(env->lstar); GET(env->cstar); GET(env->fmask); GET(env->kernelgsbase);
+#endif
+    GET(env->xcr0);
+#undef GET
+    g_assert(n == len);
+    tlb_flush(cpu);
+}
+
+static uint32_t genesis_bitmap_count(uint8_t *map)
+{
+    uint32_t n = 0;
+    if (!map) {
+        return 0;
+    }
+    for (uint32_t page = 0; page < genesis_page_count; page++) {
+        n += genesis_bit(map, page) ? 1 : 0;
+    }
+    return n;
+}
+
+static void genesis_diag_refresh(void)
+{
+    genesis_diag[GD_MAGIC] = 0x47444941; /* GDIA */
+    genesis_diag[GD_OWNER] = (uint32_t)genesis_owner_index;
+    genesis_diag[GD_LEASE_HELD] = genesis_slice_left ? 1 : 0;
+    genesis_diag[GD_GRANTS] = (uint32_t)genesis_cpu_resp;
+    genesis_diag[GD_RAM_REQ] = genesis_ram_req;
+    genesis_diag[GD_RAM_RESP] = genesis_ram_resp;
+    genesis_diag[GD_CPU_REQ] = genesis_cpu_req;
+    genesis_diag[GD_CPU_RESP] = genesis_cpu_resp;
+    genesis_diag[GD_WAIT] = genesis_waits;
+    genesis_diag[GD_NOTIFY] = genesis_notifies;
+    genesis_diag[GD_LOCK_OWNER] = (uint32_t)genesis_lock_owner;
+    genesis_diag[GD_TB] = (uint32_t)genesis_tb;
+    genesis_diag[GD_EPOCH] = (uint32_t)genesis_epochs;
+    genesis_diag[GD_DIRTY] = genesis_bitmap_count(genesis_dirty);
+    genesis_diag[GD_RESIDENT] = genesis_bitmap_count(genesis_resident);
+    genesis_diag[GD_EXEC_PROVIDER] = (uint32_t)genesis_tls_provider;
+    for (int i = 0; i < GENESIS_CPU_PROVIDERS; i++) {
+        genesis_diag[GD_PROVIDER_TB0 + i] = (uint32_t)genesis_provider_tb[i];
+        genesis_diag[GD_PROVIDER_BEAT0 + i] = (uint32_t)genesis_provider_beat[i];
+    }
+    genesis_publish_diag(genesis_diag, GD_WORDS);
+}
+
+static void genesis_cpu_io(int op, uint8_t *data, int length)
+{
+    genesis_cpu_req++;
+    genesis_waits++;
+    genesis_diag[GD_WAIT_THREAD] = genesis_thread_id();
+    if (genesis_waiter_thread >= 0 && genesis_waiter_thread == genesis_thread_id()) {
+        genesis_diag[GD_CIRCULAR] = 1;
+        error_report("Genesis CPU thread waiting on a response it must produce");
+        abort();
+    }
+    if (genesis_cpu_io_js(genesis_cpu_token, op, data, length, GENESIS_TIMEOUT_MS) != 0) {
+        error_report("Genesis CPU mailbox failed for op %d", op);
+        abort();
+    }
+    genesis_cpu_resp++;
+    genesis_notifies++;
+    genesis_diag[GD_WAIT_THREAD] = -1;
+}
+
+static void genesis_cpu_checkpoint(CPUState *cpu)
+{
+    genesis_snap_len = genesis_pack(cpu, genesis_snap);
+    genesis_cpu_io(1, genesis_snap, (int)genesis_snap_len);
+    genesis_epochs++;
+    if (genesis_slice_left == 0) {
+        genesis_diag[GD_RELEASES]++;
+    }
+}
+
+static void genesis_cpu_restore(CPUState *cpu)
+{
+    if (!genesis_snap_len) {
+        genesis_snap_len = genesis_pack(cpu, genesis_snap);
+    }
+    genesis_cpu_io(2, genesis_snap, (int)genesis_snap_len);
+    genesis_unpack(cpu, genesis_snap, genesis_snap_len);
+    genesis_log("cpu-restore", genesis_epochs, genesis_tb);
+}
+
+void genesis_note_exitcheck(CPUState *cpu)
+{
+    if (!cpu || !genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
+    genesis_diag[GD_HALTED] = (uint32_t)cpu->exception_index;
+}
+
+void genesis_note_interrupt(CPUState *cpu)
+{
+    if (!cpu || !genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_IRQMASK] = (uint32_t)cpu->interrupt_request;
+    genesis_diag[GD_EXITREQ] = (uint32_t)cpu->exit_request;
+    genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
+    if (cpu->interrupt_request) {
+        genesis_diag[GD_IRQ]++;
+        /* Guest timer interrupts arrive as maskable hardware IRQs. */
+        if (cpu->interrupt_request & CPU_INTERRUPT_HARD) {
+            genesis_diag[GD_TIMER]++;
+        }
+    }
+}
+
+void genesis_fabric_poll(CPUState *cpu)
+{
+    int cmd;
+    genesis_fabric_load();
+    genesis_publish_cmd();
+    cmd = genesis_take_cmd();
+    if (cmd == 1) {
+        genesis_writeback_all();
+    } else if (cmd == 2) {
+        genesis_drop_cache(cpu);
+    } else if (cmd == 3 && cpu) {
+        genesis_cpu_restore(cpu);
+    } else if (cmd == 4 && cpu) {
+        genesis_cpu_checkpoint(cpu);
+    } else if (cmd == 5 && cpu) {
+        /* End this execution burst so the waiter can move the vCPU to the
+         * replacement CPU provider. The live CPUState stays in shared memory. */
+        genesis_transfer_pending = true;
+        cpu_exit(cpu);
+        genesis_log("cpu-transfer", genesis_owner_index, genesis_tb);
+    }
+}
+
+void genesis_cpu_before_tb(CPUState *cpu)
+{
+    if (!genesis_cpu_active()) {
+        return;
+    }
+    if (genesis_tls_provider < 0) {
+        error_report("Genesis guest instructions must execute on a CPU provider thread");
+        abort();
+    }
+    genesis_diag[GD_BEFORE]++;
+    genesis_fabric_poll(cpu);
+    if (genesis_transfer_pending) {
+        return;
+    }
+    if (genesis_slice_left == 0) {
+        uint8_t grant[16] = {0};
+        int previous = genesis_owner_index;
+        genesis_cpu_io(0, grant, 16);
+        genesis_owner_index = (int)ldl_le_p(grant + 4);
+        if (genesis_owner_index < 0 || genesis_owner_index >= GENESIS_CPU_PROVIDERS) {
+            error_report("Genesis CPU lease owner is invalid");
+            abort();
+        }
+        if (previous != genesis_owner_index && genesis_epochs) {
+            genesis_log("cpu-lease-transfer", previous, genesis_owner_index);
+        }
+        genesis_slice_left = GENESIS_CPU_SLICE;
+    }
+    if (genesis_owner_index != genesis_tls_provider) {
+        error_report("Genesis lease owner %d is not the executing provider %d",
+                     genesis_owner_index, genesis_tls_provider);
+        abort();
+    }
+}
+
+void genesis_cpu_after_tb(CPUState *cpu)
+{
+    if (!genesis_cpu_on) {
+        return;
+    }
+    genesis_tb++;
+    if (genesis_tls_provider >= 0) {
+        genesis_provider_tb[genesis_tls_provider]++;
+        genesis_provider_beat[genesis_tls_provider]++;
+    }
+    if (genesis_slice_left) {
+        genesis_slice_left--;
+    }
+    if (genesis_slice_left == 0) {
+        genesis_cpu_checkpoint(cpu);
+        if ((genesis_epochs & 15) == 0) {
+            genesis_log("cpu-progress", genesis_tb, genesis_epochs);
+        }
+    }
+    if ((genesis_tb & 255) == 0) {
+        genesis_diag_refresh();
+    }
+    (void)cpu;
+}
+
+static void genesis_exec_sync_init(void)
+{
+    if (genesis_exec_sync_ready) {
+        return;
+    }
+    qemu_mutex_init(&genesis_exec_lock);
+    qemu_cond_init(&genesis_exec_cond);
+    genesis_exec_sync_ready = true;
+}
+
+static void *genesis_provider_main(void *arg)
+{
+    int id = (int)(intptr_t)arg;
+    genesis_tls_provider = id;
+    genesis_listen_cmd();
+    rcu_register_thread();
+    init_wasm32();
+    tcg_register_thread();
+    genesis_log("cpu-provider-ready", id, 0);
+    for (;;) {
+        CPUState *cpu;
+        int kind;
+        qemu_mutex_lock(&genesis_exec_lock);
+        while (genesis_exec_state != 1 || genesis_exec_owner != id) {
+            qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
+        }
+        genesis_exec_state = 2;
+        cpu = genesis_exec_cpu;
+        kind = genesis_exec_kind;
+        qemu_mutex_unlock(&genesis_exec_lock);
+
+        current_cpu = cpu;
+        genesis_provider_beat[id]++;
+        if (kind == 2) {
+            cpu_exec_step_atomic(cpu);
+            genesis_exec_result = 0;
+        } else {
+            genesis_exec_result = tcg_cpus_exec(cpu);
+        }
+        genesis_diag[GD_EXEC_RET] = (uint32_t)genesis_exec_result;
+
+        qemu_mutex_lock(&genesis_exec_lock);
+        genesis_exec_state = 3;
+        qemu_cond_broadcast(&genesis_exec_cond);
+        qemu_mutex_unlock(&genesis_exec_lock);
+        genesis_diag_refresh();
+    }
+    return NULL;
+}
+
+static void genesis_start_providers(void)
+{
+    if (genesis_providers_started) {
+        return;
+    }
+    genesis_exec_sync_init();
+    for (int i = 0; i < GENESIS_CPU_PROVIDERS; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "gcpu-%d", i);
+        qemu_thread_create(&genesis_provider_threads[i], name, genesis_provider_main,
+                           (void *)(intptr_t)i, QEMU_THREAD_JOINABLE);
+    }
+    genesis_providers_started = true;
+}
+
+static int genesis_dispatch(CPUState *cpu, int kind)
+{
+    int result;
+    if (qemu_mutex_iothread_locked()) {
+        genesis_diag[GD_CIRCULAR] = 1;
+        error_report("Genesis vCPU waiter holds the iothread lock");
+        abort();
+    }
+    genesis_start_providers();
+    genesis_publish_ctrl();
+    {
+        int owner = genesis_cmd_owner();
+        if (owner >= 0 && owner < GENESIS_CPU_PROVIDERS) {
+            genesis_owner_index = owner;
+        }
+    }
+    genesis_transfer_pending = false;
+    qemu_mutex_lock(&genesis_exec_lock);
+    genesis_exec_cpu = cpu;
+    genesis_exec_kind = kind;
+    genesis_exec_owner = genesis_owner_index;
+    genesis_exec_state = 1;
+    genesis_waiter_thread = 100;
+    genesis_diag[GD_LOCK_WAITER] = 100;
+    qemu_cond_broadcast(&genesis_exec_cond);
+    while (genesis_exec_state != 3) {
+        qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
+    }
+    result = genesis_exec_result;
+    genesis_exec_state = 0;
+    genesis_waiter_thread = -1;
+    genesis_diag[GD_LOCK_WAITER] = (uint32_t)-1;
+    qemu_mutex_unlock(&genesis_exec_lock);
+    return result;
+}
+
+int genesis_provider_cpus_exec(CPUState *cpu)
+{
+    genesis_fabric_load();
+    if (!genesis_cpu_on) {
+        return tcg_cpus_exec(cpu);
+    }
+    return genesis_dispatch(cpu, 1);
+}
+
+void genesis_provider_exec_atomic(CPUState *cpu)
+{
+    genesis_fabric_load();
+    if (!genesis_cpu_on) {
+        cpu_exec_step_atomic(cpu);
+        return;
+    }
+    genesis_dispatch(cpu, 2);
+}
