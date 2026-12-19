@@ -61,6 +61,7 @@ cp "$ROOT/../genesis-storage/qemu/genesis-disk.c" "$STAGE/genesis-disk.c"
 cp "$ROOT/overlay/apply-qemu-overlay.py" "$STAGE/apply-qemu-overlay.py"
 cp "$ROOT/overlay/genesis-fabric.c" "$STAGE/genesis-fabric.c"
 cp "$ROOT/overlay/genesis-fabric.h" "$STAGE/genesis-fabric.h"
+cp "$ROOT/overlay/genesis-serial.h" "$STAGE/genesis-serial.h"
 printf '%s\n%s\n' "$REPO" "$COMMIT" > "$STAGE/QEMU-SOURCE.txt"
 python3 - "$STAGE" <<'PY'
 from pathlib import Path

@@ -18,6 +18,7 @@
 #include "sysemu/cpus.h"
 #include "qemu/main-loop.h"
 #include "genesis-fabric.h"
+#include "genesis-serial.h"
 #include "qemu/thread.h"
 #include "qemu/rcu.h"
 #include "sysemu/tcg.h"
