@@ -333,6 +333,7 @@ try {
             report.recoveryMode='cpu-owner-transfer';
             report.cpuRestoreSkipped=true;
             Atomics.store(channel.fabricCtrl,0,1);
+            Atomics.store(channel.fabricCommand,1,1);
             Atomics.store(channel.fabricCommand,0,5);
             display();
             continue;

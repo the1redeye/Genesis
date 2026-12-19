@@ -146,6 +146,8 @@ EM_JS(void, genesis_publish_ctrl, (void), {
 });
 
 EM_JS(int, genesis_cmd_owner, (void), {
+    const cmd = globalThis.genesisCmd;
+    if (cmd) return Atomics.load(cmd, 1) | 0;
     const ctrl = globalThis.genesisCtrl;
     if (!ctrl) return 0;
     return Atomics.load(ctrl, 0) | 0;
