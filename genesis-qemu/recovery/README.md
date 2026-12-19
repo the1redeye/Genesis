@@ -1,14 +1,17 @@
-# Genesis native Linux recovery test
+# Genesis recovery snapshot: Linux soak on provider RAM
 
-Run from this directory on Linux with Node 24, Python 3.11+, GCC with static libc, cpio, QEMU 10 x86 system emulator with SeaBIOS and a readable x86-64 kernel with initramfs, serial console and procfs support. No KVM or root required.
+This branch preserves the source and measurements from the local distributed run that completed before guest TCG was moved onto CPU provider threads.
 
-    export GENESIS_KERNEL=/absolute/path/to/vmlinuz
-    node test-console.cjs
+Measured local result, 2026-12-19 09:20 UTC:
 
-Use bash run.sh for the Linux-only test. GENESIS_QEMU_DATA optionally selects a QEMU firmware directory. Keep the same QEMU build and machine configuration during recovery.
+- Linux 6.12.11-tinycore64 booted
+- soakMs 158512
+- provider fills after cache drop: 37563
+- heartbeats after cache drop: 128 to 136
+- RAM replicas restored from 3 to 5
+- CPU lease owner transferred from cpu-peer-0 to cpu-peer-1
 
-The test backend uses the existing project runtime and pool to reserve the fixed 1 CPU, 256 MiB profile. Two simulated capacity offers share one physical host. A native QEMU process boots a diskless Linux guest. Its PID 1 reads the kernel boot UUID and prints a memory counter. After detaching the console and removing one offer, the supervisor pauses the guest, saves a migration stream, resumes it, then deliberately kills QEMU after at least three more ticks. It waits for the old process to die before restoring a new process. A fresh console checks the project, VM, reservation and guest identity while the replacement is running. Cleanup stops the guest and removes all temporary files.
+The compiled WASM SHA-256 is f6408e0f82e1b05735c0af72e0698e3f81607e347d9572e02ae27d693a659f1e.
+That runtime executed translation blocks on the QEMU vCPU thread under a Genesis CPU lease. It is not evidence that a replacement CPU provider executed guest instructions.
 
-Recovery time starts immediately before SIGKILL and includes process exit, stream hash verification, replacement launch and observation of the first restored tick. It excludes checkpoint creation and failure detection. Replayed ticks measure rollback. Do not use this for externally visible writes without a commit and replay strategy.
-
-The supervisor, pool and local checkpoint survive throughout. This is a test adapter, separate from the browser launch backend. It does not recover the host, an external disk, an active socket or a distributed controller. It does not prove continuous execution. Next work is to bound rollback and protect acknowledged changes across worker loss.
+The WASM itself is retained outside this branch at the recovery artifact directory because it is a build product.

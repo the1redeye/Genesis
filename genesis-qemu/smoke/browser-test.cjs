@@ -5,12 +5,13 @@ const {createSocketHarness}=require('./socket-harness.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
 const writeLoss=process.argv.includes('--loss-on-write');
 const writableMode=process.argv.includes('--writable-disk');
-const linuxMode=process.argv.includes('--linux-iso')||writableMode;
+const distributedMode=process.argv.includes('--distributed');
+const linuxMode=process.argv.includes('--linux-iso')||writableMode||distributedMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness,durableHarness,voters,ramPeers,swapHarness,rtcHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-cpu/':path.join(root,'../genesis-cpu'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -100,11 +101,12 @@ const server=http.createServer(async(req,res)=>{
        await page.exposeFunction('loseRamPeers',indices=>ramPeers.kill(indices));
      }
    }
-   page.on('console',m=>logs.push(m.type()+': '+m.text()));
+   page.on('console',m=>{const line=m.type()+': '+m.text();logs.push(line);if(distributedMode)console.log(line);});
    page.on('pageerror',error=>logs.push('PAGE ERROR: '+error.stack));
    page.on('response',r=>{if(r.status()>=400)logs.push('HTTP '+r.status()+' '+r.url());});
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
+   if(distributedMode)query.set('fabric','cpu-ram');
    if(stopping)return;
    if(paired)query.set('pair','1');
    let hardware;
@@ -115,7 +117,15 @@ const server=http.createServer(async(req,res)=>{
      query.set('hardware',JSON.stringify(hardware));
    }
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
-   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:writableMode?2520000:linuxMode?900000:210000});
+   const bootTimeout=writableMode?2520000:distributedMode?1260000:linuxMode?900000:210000;
+   const bootStarted=Date.now();
+   while(Date.now()-bootStarted<bootTimeout){
+     const live=await page.evaluate(()=>window.genesisBootReport||null);
+     if(distributedMode&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if(live&&['passed','failed'].includes(live.stage))break;
+     await new Promise(r=>setTimeout(r,5000));
+   }
+   await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:5000});
    const report=await page.evaluate(()=>window.genesisBootReport);
    fs.writeFileSync(path.join(output,reportName),JSON.stringify(report,null,2));
    assert.equal(report.stage,'passed',JSON.stringify(report));
@@ -202,6 +212,29 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(w.publications.at(-1).voters.length,3);
      console.log('GENESIS_QEMU_LINUX_QUORUM_PASSED');
      console.log('GENESIS_QEMU_LINUX_WRITABLE_DISK_PASSED');
+   }
+   if(distributedMode){
+     assert.equal(report.cpuRamDistributed,true);
+     assert.equal(report.ramBackend,'genesis-provider-cache');
+     assert.equal(report.cpuBackend,'provider-leased-tcg');
+     assert.equal(report.physicalNetworkPeers,false);
+     assert.equal(report.guestSwapIsPhysicalRam,false);
+     assert.ok(report.soakMs>=120000);
+     assert.equal(report.ramCacheDropped,true);
+     assert.ok(report.providerFillsAfterDrop>report.providerFillsBeforeDrop);
+     assert.equal(report.ramReplicasAfterLoss,3);
+     assert.equal(report.ramReplicasAfterRepair,5);
+     assert.equal(report.cpuReplicasAfterLoss,2);
+     assert.equal(report.cpuReplicasAfterRepair,3);
+     assert.equal(report.cpuRestoreSkipped,true);
+     assert.ok((report.cpuGrants||0)>(report.cpuGrantsAtLoss||0));
+     assert.equal(report.cpuOwnerAfterLoss!=='cpu-peer-0',true);
+     assert.ok(report.heartbeatAfterRamDrop>=report.heartbeatBeforeRamDrop+2);
+     console.log('GENESIS_QEMU_LINUX_DISTRIBUTED_CPU_RAM_PASSED',JSON.stringify({
+       ramFills:report.ramFills,ramProviderFills:report.ramProviderFills,ramCommits:report.ramCommits,
+       cpuEpoch:report.cpuEpoch,cpuGrants:report.cpuGrants,cpuRestores:report.cpuRestores,
+       ramBackend:report.ramBackend,cpuBackend:report.cpuBackend,peerKind:report.peerKind
+     }));
    }
    if(!localMode)console.log(linuxMode?'GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED':'GENESIS_QEMU_BIOS_STORAGE_BOOT_AND_REPAIR_PASSED');
    if(managed){

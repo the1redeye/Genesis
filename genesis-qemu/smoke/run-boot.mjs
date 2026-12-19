@@ -8,12 +8,13 @@ import {createSocketNodes,seedSocketMedia} from './socket-client.mjs';
 import {readLinuxProof,requireStorageBootProof,requireRepairHeartbeat} from './boot-proof.mjs';
 const params=new URLSearchParams(location.search);
 const mode=params.get('providers'),writableMode=params.get('guest')==='linux-disk';
-const linuxMode=params.get('guest')==='linux'||writableMode;
+const distributedMode=params.get('fabric')==='cpu-ram';
+const linuxMode=params.get('guest')==='linux'||writableMode||distributedMode;
 const fixtureBase=writableMode?'/fixtures-writable/':'/fixtures/';
 const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
 const socketMode=mode==='socket',localMode=mode==='local-control';
 const marker='GENESIS_V146_BOOTED\n';
-const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,providerMode:localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
+const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,ramBackend:'local-qemu',cpuBackend:'local-qemu-tcg',peerKind:'simulated-workers',guestSwapIsPhysicalRam:false,recoveryMode:'none',providerMode:localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
 Object.assign(report,{guestMode:linuxMode?'linux':'bios',guestBootObserved:false,readBytes:0,readBytesAfterLoss:0,heartbeatBeforeRepair:null,heartbeatAtRepairCompletion:null,heartbeatAfterRepair:null});
 window.genesisBootReport=report;
 const status=document.querySelector('#status');
@@ -21,7 +22,7 @@ function display(){status.textContent=JSON.stringify(report,null,2);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
-let network,pinnedControl,swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge;
+let network,pinnedControl,swapPool,rtcPool,swap,swapDevice,span,ramProbe,session,mod,terminal,restoreWorkerBridge,writableProbe,restoreDiskBridge,ramFabric,cpuFabric,ramMailbox,cpuMailbox,restoreRamBridge,restoreCpuBridge,serialShown=0;
 const redact=s=>String(s).replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/');
 function diagnostics(){
   if(terminal)try{
@@ -165,7 +166,8 @@ try {
          '-drive','file.driver=genesis-disk,file.filename='+swapDevice.uri+',format=raw,if=ide,index=1,media=disk,cache=writeback']:[])],
     locateFile:(name)=>'/qemu/'+name,
     mainScriptUrlOrBlob:location.origin+'/qemu/out.js',
-    preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);}],
+    preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);
+      if(distributedMode)mod.FS.writeFile('/genesis-fabric.cfg','ram='+ramMailbox.token+'\ncpu='+cpuMailbox.token+'\npages=65536\n');}],
     print:s=>console.log('QEMU:',redact(s)),
     printErr:s=>console.warn('QEMU:',redact(s)),
     onExit:code=>{report.moduleExitCode=code;diagnostics();if(!report.booted)fail('QEMU exited before guest proof: '+code);},
@@ -186,17 +188,34 @@ try {
       report.ram.rtc=rtcPool.stats;
     }else if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
   }
+  if(distributedMode){
+    if(localMode||writableMode)throw Error('Distributed CPU/RAM acceptance uses the Linux ISO storage path');
+    const {startPhysicalRamFabric,createGenesisRamMailbox,installGenesisRamWorkerBridge}=await import('/genesis-ram/qemu-mailbox.mjs');
+    const {startCpuFabric,createGenesisCpuMailbox,installGenesisCpuWorkerBridge}=await import('/genesis-cpu/qemu-mailbox.mjs');
+    ramFabric=startPhysicalRamFabric(65536);
+    cpuFabric=startCpuFabric();
+    ramMailbox=createGenesisRamMailbox(ramFabric.memory,report);
+    cpuMailbox=createGenesisCpuMailbox(cpuFabric.fabric,report);
+    restoreRamBridge=installGenesisRamWorkerBridge();
+    restoreCpuBridge=installGenesisCpuWorkerBridge();
+    report.ramBackend='genesis-provider-cache';
+    report.cpuBackend='provider-leased-tcg';
+    report.peerKind=socketMode?'simulated-socket-and-workers':'simulated-workers';
+    report.physicalNetworkPeers=false;
+    report.guestSwapIsPhysicalRam=false;
+  }
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();
   if(writableProbe)restoreDiskBridge=writableProbe.install();
   if(params.get('managed')==='1')report.hardware=receipt(params,options.arguments);
   mod=await createQEMU(options);
   report.moduleReady=true;display();
-  const deadline=performance.now()+(writableMode?2400000:linuxMode?600000:180000);
+  const deadline=performance.now()+(writableMode?2400000:distributedMode?1200000:linuxMode?600000:180000);
   let repairCompleted=false;
   const readGuest=()=>{try{return mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{return '';}};
   const linuxProof=debug=>{
     const proof=readLinuxProof(debug);
     if(proof.invalid)throw Error('Invalid or restarted Linux guest heartbeat');
+    if(debug.includes('Kernel panic'))throw Error('Guest kernel panic: '+(debug.slice(debug.lastIndexOf('Kernel panic'), debug.lastIndexOf('Kernel panic')+180)));
     if(proof.marker&&proof.kernel!==report.expectedKernel)throw Error('Guest kernel differs from native-tested fixture');
     report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
     report.guestProof=proof.marker||'';
@@ -205,6 +224,10 @@ try {
   };
   while(performance.now()<deadline && report.stage!=='failed'){
     const debug=readGuest();
+    if(debug.length>serialShown){
+      try{terminal.write(debug.slice(serialShown).replace(/\n/g,'\r\n'));}catch{}
+      serialShown=debug.length;
+    }
     const proof=linuxMode?linuxProof(debug):null;
     if(!linuxMode)report.guestProof=debug.slice(-512);
     diagnostics();
@@ -231,6 +254,88 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
+        if(distributedMode){
+          const fabricLog=(()=>{try{return mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'});}catch{return '';}})();
+          report.fabricLog=fabricLog.slice(-4096);
+          if(!fabricLog.includes('GENESIS_FABRIC ram-ready')||!fabricLog.includes('GENESIS_FABRIC cpu-ready')||
+             !(report.ramFills>0)||!(report.cpuEpoch>0)||!(report.cpuGrants>0))
+            {display();await new Promise(r=>setTimeout(r,200));continue;}
+          if(!report.soakStarted){
+            report.soakStarted=performance.now();
+            report.heartbeatAtSoak=proof.heartbeats;
+            report.stage='linux-soak';display();
+          }
+          if(performance.now()-report.soakStarted<120000 || proof.heartbeats<report.heartbeatAtSoak+10){
+            display();
+            console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'linux-soak',elapsedMs:Math.round(performance.now()-report.soakStarted),heartbeats:proof.heartbeats,cpuEpoch:report.cpuEpoch||0}));
+            await new Promise(r=>setTimeout(r,500));
+            continue;
+          }
+          report.soakMs=Math.round(performance.now()-report.soakStarted);
+          if(!report.ramCacheDropped){
+            report.stage='ram-cache-drop';display();
+            const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+            if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
+            report.fabricDiag={...channel.fabricDiag};
+            Atomics.store(channel.fabricCommand,0,1);
+            await new Promise(r=>setTimeout(r,1500));
+            const fillsBeforeDrop=report.ramProviderFills||0;
+            const beatsBeforeDrop=proof.heartbeats;
+            Atomics.store(channel.fabricCommand,0,2);
+            report.ramCacheDropped=true;
+            report.providerFillsBeforeDrop=fillsBeforeDrop;
+            report.heartbeatBeforeRamDrop=beatsBeforeDrop;
+            report.recoveryMode='cache-drop-refill';
+            display();
+            continue;
+          }
+          if((report.ramProviderFills||0)<=(report.providerFillsBeforeDrop||0))
+            {const channel=await import('/genesis-ram/qemu-mailbox.mjs');report.fabricDiag={...channel.fabricDiag};display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'ram-refill',stage:report.stage,heartbeats:proof.heartbeats,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,ramFills:report.ramFills||0,fabric:report.fabricDiag,cmd:channel.fabricCommand?Atomics.load(channel.fabricCommand,0):null,serial:(report.serialTail||'').slice(-160)}));await new Promise(r=>setTimeout(r,200));continue;}
+          if(proof.heartbeats<report.heartbeatBeforeRamDrop+2)
+            {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'post-drop-heartbeat',heartbeats:proof.heartbeats,need:report.heartbeatBeforeRamDrop+2,providerFills:report.ramProviderFills||0,cpuEpoch:report.cpuEpoch||0}));await new Promise(r=>setTimeout(r,200));continue;}
+          report.heartbeatAfterRamDrop=proof.heartbeats;
+          report.providerFillsAfterDrop=report.ramProviderFills;
+          if(!report.ramLost){
+            report.stage='ram-provider-loss';display();
+            report.ramLost=await ramFabric.memory.lose([0,1]);
+            report.ramReplicasAfterLoss=ramFabric.memory.liveCount();
+            if(report.ramReplicasAfterLoss!==3)throw Error('Expected three surviving RAM providers');
+            report.heartbeatAtRamLoss=proof.heartbeats;
+            display();
+            continue;
+          }
+          if(proof.heartbeats<report.heartbeatAtRamLoss+2)
+            {display();await new Promise(r=>setTimeout(r,200));continue;}
+          if(!report.ramRepaired){
+            report.ramRepairedPages=await ramFabric.memory.repair([
+              ramFabric.peers[2],ramFabric.peers[3],ramFabric.peers[4],ramFabric.peers[5],ramFabric.peers[6]]);
+            report.ramRepaired=true;
+            report.ramReplicasAfterRepair=ramFabric.memory.liveCount();
+            if(report.ramReplicasAfterRepair!==5)throw Error('RAM redundancy was not restored');
+            report.heartbeatAtRamRepair=proof.heartbeats;
+            display();
+            continue;
+          }
+          if(proof.heartbeats<report.heartbeatAtRamRepair+2)
+            {display();await new Promise(r=>setTimeout(r,200));continue;}
+          if(!report.cpuLost){
+            const loss=cpuFabric.fabric.lose('cpu-peer-0');
+            report.cpuLost=loss.lost;report.cpuOwnerAfterLoss=loss.owner;report.cpuReplicasAfterLoss=loss.replicas;
+            report.cpuGrantsAtLoss=report.cpuGrants||0;
+            report.heartbeatAtCpuLoss=proof.heartbeats;
+            report.recoveryMode='cpu-owner-transfer';
+            report.cpuRestoreSkipped=true;
+            display();
+            continue;
+          }
+          if((report.cpuGrants||0)<=(report.cpuGrantsAtLoss||0)||proof.heartbeats<report.heartbeatAtCpuLoss+2)
+            {display();await new Promise(r=>setTimeout(r,200));continue;}
+          cpuFabric.fabric.replace(cpuFabric.peers[3]);
+          report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
+          if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
+          report.cpuRamDistributed=true;
+          report.guestRebooted=false;
+        }
         if(writableMode&&!report.swap.passed){
           if(!debug.includes('GENESIS_PINNED_PRESSURE_VERIFIED pages=8'))throw Error('Missing pinned memory verification');
           report.pinnedPressureVerified=true;
@@ -248,6 +353,10 @@ try {
       }
     }
     display();
+    if(distributedMode&&(!report.lastProgress||performance.now()-report.lastProgress>2000)){
+      report.lastProgress=performance.now();
+      console.log('GENESIS_BOOT_PROGRESS',JSON.stringify({stage:report.stage,ready:proof?.ready||false,heartbeats:report.heartbeatCount||0,replicasAfterLoss:report.replicasAfterLoss,ramFills:report.ramFills||0,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,cpuGrants:report.cpuGrants||0,reads:report.reads,serial:(report.serialTail||'').slice(-180)}));
+    }
     await new Promise(resolve=>setTimeout(resolve,200));
   }
   diagnostics();
@@ -272,4 +381,4 @@ try {
     }
   }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
-finally{network?.close();swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();span?.close();}
+finally{network?.close();swapPool?.close();rtcPool?.close();swapDevice?.close();writableProbe?.close();restoreDiskBridge?.();session?.close();restoreWorkerBridge?.();restoreRamBridge?.();restoreCpuBridge?.();ramMailbox?.close();cpuMailbox?.close();span?.close();}

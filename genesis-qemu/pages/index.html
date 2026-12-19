@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis phone test</title>
+<style>
+body{margin:0;background:#0c1720;color:#f3f7f9;font:16px/1.5 system-ui;padding:16px}
+h1{font-size:1.4rem} a,button{display:block;margin:10px 0;padding:12px;border-radius:10px;background:#78e7ca;color:#082229;text-decoration:none;font-weight:700;border:0;width:100%;text-align:center}
+p{color:#b2c6d0} pre{white-space:pre-wrap;background:#122633;padding:12px;border-radius:10px;overflow:auto}
+</style>
+<h1>Genesis distributed hardware test</h1>
+<p>Real QEMU x86-64 Linux. Storage, guest physical RAM and CPU leases use simulated independent peers on this device. CPU and RAM are provider-backed only when the distributed boot reports that. Guest swap is not physical RAM.</p>
+<a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram">Boot Linux on Genesis CPU, RAM and storage</a>
+<a href="/smoke/index.html?guest=linux&amp;providers=local-control">Boot local ISO control</a>
+<p>Copy the diagnostic JSON from the boot page after it finishes. Closing this viewer must not be required for the guest; this phone page is an acceptance harness.</p>
+<pre id="note">Requires HTTPS and COOP/COEP. iPhone Safari needs a cross-origin-isolated context.</pre>
+</html>

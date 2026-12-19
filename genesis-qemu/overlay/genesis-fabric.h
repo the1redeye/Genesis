@@ -1,0 +1,33 @@
+/* Genesis provider-backed guest RAM and CPU lease hooks. */
+#ifndef GENESIS_FABRIC_H
+#define GENESIS_FABRIC_H
+
+#include "exec/hwaddr.h"
+#include "exec/ram_addr.h"
+#include "hw/core/cpu.h"
+
+#ifdef __EMSCRIPTEN__
+void genesis_fabric_load(void);
+bool genesis_ram_active(void);
+bool genesis_cpu_active(void);
+void genesis_ram_register(RAMBlock *block);
+void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len);
+void genesis_ram_ensure_ptr(void *host, hwaddr len);
+void genesis_fabric_poll(CPUState *cpu);
+void genesis_cpu_before_tb(CPUState *cpu);
+void genesis_cpu_after_tb(CPUState *cpu);
+#else
+static inline void genesis_fabric_load(void) {}
+static inline bool genesis_ram_active(void) { return false; }
+static inline bool genesis_cpu_active(void) { return false; }
+static inline void genesis_ram_register(RAMBlock *block) { (void)block; }
+static inline void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
+{ (void)block; (void)offset; (void)len; }
+static inline void genesis_ram_ensure_ptr(void *host, hwaddr len)
+{ (void)host; (void)len; }
+static inline void genesis_fabric_poll(CPUState *cpu) { (void)cpu; }
+static inline void genesis_cpu_before_tb(CPUState *cpu) { (void)cpu; }
+static inline void genesis_cpu_after_tb(CPUState *cpu) { (void)cpu; }
+#endif
+
+#endif
