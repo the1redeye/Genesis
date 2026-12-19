@@ -762,11 +762,11 @@ static void genesis_sample_cpu_state(void)
             genesis_diag[GD_APIC_ON] = (apic->spurious_vec & APIC_SV_ENABLE) ? 1 : 0;
             {
                 int irr = -1, isr = -1;
-                for (int i = 7; i >= 0; i--) {
-                    if (apic->irr[i] && irr < 0) {
+                for (int i = 255; i >= 0; i--) {
+                    if (irr < 0 && (apic->irr[i >> 5] & (1u << (i & 31)))) {
                         irr = i;
                     }
-                    if (apic->isr[i] && isr < 0) {
+                    if (isr < 0 && (apic->isr[i >> 5] & (1u << (i & 31)))) {
                         isr = i;
                     }
                 }
@@ -1223,10 +1223,11 @@ void genesis_note_local_cpu(CPUState *cpu)
     if (!log) {
         return;
     }
-    fprintf(log, "halted %d irq %u exit %u eip %u canrun %d tid %d vclk %u hclk %u",
+    fprintf(log, "halted %d irq %u exit %u eip %u eflags %u canrun %d tid %d vclk %u hclk %u",
             cpu->halted, (unsigned)cpu->interrupt_request,
             (unsigned)qatomic_read(&cpu->exit_request),
-            (unsigned)cpu_env(cpu)->eip, cpu_can_run(cpu) ? 1 : 0,
+            (unsigned)cpu_env(cpu)->eip, (unsigned)cpu_env(cpu)->eflags,
+            cpu_can_run(cpu) ? 1 : 0,
             cpu->thread_id,
             (unsigned)qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
             (unsigned)qemu_clock_get_ns(QEMU_CLOCK_HOST));
@@ -1234,9 +1235,19 @@ void genesis_note_local_cpu(CPUState *cpu)
         X86CPU *x86 = X86_CPU(cpu);
         if (x86->apic_state) {
             APICCommonState *apic = APIC_COMMON(x86->apic_state);
-            fprintf(log, " apic_init %u apic_expiry %u pending %d",
+            int irr = -1, isr = -1;
+            for (int i = 255; i >= 0; i--) {
+                if (irr < 0 && (apic->irr[i >> 5] & (1u << (i & 31)))) {
+                    irr = i;
+                }
+                if (isr < 0 && (apic->isr[i >> 5] & (1u << (i & 31)))) {
+                    isr = i;
+                }
+            }
+            fprintf(log, " apic_init %u apic_expiry %u pending %d tpr %u irr %d isr %d",
                     apic->initial_count, (unsigned)apic->timer_expiry,
-                    (apic->timer && timer_pending(apic->timer)) ? 1 : 0);
+                    (apic->timer && timer_pending(apic->timer)) ? 1 : 0,
+                    apic->tpr, irr, isr);
         }
     }
     fputc('\n', log);
