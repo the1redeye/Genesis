@@ -610,6 +610,18 @@ if 'genesis_note_tb' not in lookup_exec:
         raise SystemExit('Unexpected TB result site')
     cpu_exec.write_text(lookup_exec.replace(old_tb, new_tb, 1))
 lookup_exec=cpu_exec.read_text()
+if 'genesis_note_exception' not in lookup_exec:
+    old_ex='''static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+{
+    if (cpu->exception_index < 0) {'''
+    new_ex='''static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+{
+    genesis_note_exception(cpu);
+    if (cpu->exception_index < 0) {'''
+    if lookup_exec.count(old_ex)!=1:
+        raise SystemExit('Unexpected exception handler site')
+    cpu_exec.write_text(lookup_exec.replace(old_ex, new_ex, 1))
+    lookup_exec=cpu_exec.read_text()
 if 'genesis_note_gen' not in lookup_exec:
     old_gen='''                tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
                 mmap_unlock();
