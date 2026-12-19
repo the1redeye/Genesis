@@ -70,8 +70,8 @@ enum {
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
     GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
     GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
-    GD_TIMER_HANDLER,
-    GD_WORDS = GD_TIMER_HANDLER + 1
+    GD_TIMER_HANDLER, GD_EXITCHECK, GD_CLEARED,
+    GD_WORDS = GD_CLEARED + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -942,6 +942,7 @@ void genesis_after_interrupt(CPUState *cpu)
     }
     if (isr >= 0) {
         qatomic_set(&cpu->exit_request, 0);
+        genesis_diag[GD_CLEARED]++;
     }
 }
 
@@ -953,6 +954,7 @@ void genesis_note_exitcheck(CPUState *cpu)
     genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
     genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
     genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
+    genesis_diag[GD_EXITCHECK]++;
 }
 
 void genesis_note_interrupt(CPUState *cpu)
