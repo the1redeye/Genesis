@@ -68,7 +68,8 @@ enum {
     GD_HALTED_LIVE, GD_IRQREQ, GD_VCLK, GD_HCLK, GD_PHASE,
     GD_APIC_INIT, GD_APIC_EXPIRY, GD_TIMER_PENDING, GD_MACHINE_READY,
     GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
-    GD_WORDS = GD_WAKEUPS + 1
+    GD_SUPERVISOR,
+    GD_WORDS = GD_SUPERVISOR + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -89,6 +90,7 @@ static volatile int genesis_machine_ready;
 static CPUState *genesis_sample_cpu;
 static uint32_t genesis_phase;
 static uint32_t genesis_wakeups;
+static uint32_t genesis_supervisor_beats;
 static int genesis_running_owner = -1;
 static void genesis_on_machine_init_done(Notifier *notifier, void *data);
 static CPUState *genesis_exec_cpu;
@@ -1008,9 +1010,8 @@ void genesis_cpu_after_tb(CPUState *cpu)
             genesis_log("cpu-progress", genesis_tb, genesis_epochs);
         }
     }
-    if ((genesis_tb & 255) == 0) {
-        genesis_diag_refresh();
-    }
+    /* The supervisor publishes diagnostics. The vCPU thread must not enter
+     * the browser runtime from the translation-block loop. */
     (void)cpu;
 }
 
@@ -1240,6 +1241,8 @@ void genesis_cpu_supervise(CPUState *cpu)
             qemu_mutex_unlock(&genesis_exec_lock);
         }
         g_usleep(10000);
+        genesis_supervisor_beats++;
+        genesis_diag[GD_SUPERVISOR] = genesis_supervisor_beats;
         genesis_diag_refresh();
     }
 }
