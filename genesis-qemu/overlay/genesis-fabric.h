@@ -16,6 +16,7 @@ void genesis_ram_ensure_ptr(void *host, hwaddr len);
 void genesis_fabric_poll(CPUState *cpu);
 void genesis_cpu_before_tb(CPUState *cpu);
 void genesis_cpu_after_tb(CPUState *cpu);
+bool genesis_cpu_transfer_pending(void);
 void genesis_note_interrupt(CPUState *cpu);
 void genesis_after_interrupt(CPUState *cpu);
 void genesis_note_lookup(CPUState *cpu);
@@ -53,6 +54,7 @@ static inline void genesis_ram_ensure_ptr(void *host, hwaddr len)
 static inline void genesis_fabric_poll(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_before_tb(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_after_tb(CPUState *cpu) { (void)cpu; }
+static inline bool genesis_cpu_transfer_pending(void) { return false; }
 static inline void genesis_note_interrupt(CPUState *cpu) { (void)cpu; }
 static inline void genesis_after_interrupt(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_lookup(CPUState *cpu) { (void)cpu; }

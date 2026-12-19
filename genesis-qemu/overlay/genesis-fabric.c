@@ -96,9 +96,11 @@ static uint32_t genesis_wakeups;
 static uint32_t genesis_supervisor_beats;
 static TCGContext *genesis_shared_tcg;
 static bool genesis_tcg_registered;
+static int genesis_tcg_owner = -1;
 static int genesis_running_owner = -1;
 static int genesis_owner_request;
 static void genesis_on_machine_init_done(Notifier *notifier, void *data);
+static uint32_t genesis_bitmap_count(uint8_t *map);
 static CPUState *genesis_exec_cpu;
 static int genesis_exec_kind;
 static int genesis_exec_result;
@@ -596,11 +598,14 @@ static void genesis_abort_log(const char *why, uint32_t page)
 {
     FILE *log = fopen("/genesis-abort.log", "a");
     if (log) {
-        fprintf(log, "%s page %u eip %u halted %d fills %lu commits %lu\n",
+        fprintf(log, "%s page %u eip %u halted %d fills %lu commits %lu resident %u dirty %u owner %d\n",
                 why, page,
                 genesis_sample_cpu ? (unsigned)cpu_env(genesis_sample_cpu)->eip : 0,
                 genesis_sample_cpu ? genesis_sample_cpu->halted : -1,
-                (unsigned long)genesis_fills, (unsigned long)genesis_commits);
+                (unsigned long)genesis_fills, (unsigned long)genesis_commits,
+                genesis_bitmap_count(genesis_resident),
+                genesis_bitmap_count(genesis_dirty),
+                genesis_running_owner);
         fclose(log);
     }
 }
@@ -636,6 +641,7 @@ static void genesis_drop_cache(CPUState *cpu)
                 abort();
             }
         }
+        genesis_abort_log("ram-verify-ok", 0);
         memset(genesis_ram_block->host, 0, genesis_ram_block->used_length);
     }
     memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
@@ -643,6 +649,7 @@ static void genesis_drop_cache(CPUState *cpu)
     CPU_FOREACH(it) {
         tlb_flush(it);
     }
+    genesis_abort_log("ram-tlb-flush", 0);
     genesis_lock_owner = -1;
     if (unlock) {
         qemu_mutex_unlock_iothread();
@@ -1105,12 +1112,20 @@ void genesis_fabric_poll(CPUState *cpu)
     } else if (cmd == 4 && cpu) {
         genesis_cpu_checkpoint(cpu);
     } else if (cmd == 5 && cpu) {
-        /* End this execution burst so the waiter can move the vCPU to the
-         * replacement CPU provider. The live CPUState stays in shared memory. */
+        /* Checkpoint at this translation-block boundary, then leave the shared
+         * TCG context so the replacement provider can take exclusive ownership.
+         * The live CPUState stays in shared memory. */
+        genesis_cpu_checkpoint(cpu);
+        genesis_slice_left = 0;
         genesis_transfer_pending = true;
         cpu_exit(cpu);
         genesis_log("cpu-transfer", genesis_owner_index, genesis_tb);
     }
+}
+
+bool genesis_cpu_transfer_pending(void)
+{
+    return genesis_transfer_pending;
 }
 
 void genesis_cpu_before_tb(CPUState *cpu)
@@ -1210,6 +1225,7 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
     genesis_running_owner = id;
     genesis_owner_index = id;
+    genesis_transfer_pending = false;
     genesis_exec_generation++;
     qemu_mutex_unlock_iothread();
     genesis_log("cpu-provider-exec", id, genesis_exec_generation);
@@ -1227,17 +1243,42 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
 
 static void genesis_bind_tcg(int id)
 {
-    /* The shared TCG context belongs only to the provider that is executing. */
+    /* The shared TCG context belongs only to the provider that is executing.
+     * tcg_ctx is thread-local, so the replacement provider must bind the same
+     * context after the previous owner has released it. Wasm TB instances stay
+     * thread-local and are created on demand from the shared TB bytes. */
     qemu_mutex_lock(&genesis_exec_lock);
+    if (genesis_tcg_owner >= 0 && genesis_tcg_owner != id) {
+        int holder = genesis_tcg_owner;
+        qemu_mutex_unlock(&genesis_exec_lock);
+        error_report("Genesis TCG context is owned by provider %d, not %d", holder, id);
+        abort();
+    }
     if (!genesis_tcg_registered) {
         tcg_register_thread();
         genesis_shared_tcg = tcg_ctx;
         genesis_tcg_registered = true;
+    } else if (!genesis_shared_tcg) {
+        qemu_mutex_unlock(&genesis_exec_lock);
+        error_report("Genesis shared TCG context is missing");
+        abort();
     } else {
         tcg_ctx = genesis_shared_tcg;
     }
+    genesis_tcg_owner = id;
     qemu_mutex_unlock(&genesis_exec_lock);
     genesis_log("cpu-tcg-owner", id, 0);
+}
+
+static void genesis_release_tcg(int id)
+{
+    qemu_mutex_lock(&genesis_exec_lock);
+    if (genesis_tcg_owner == id) {
+        tcg_ctx = NULL;
+        genesis_tcg_owner = -1;
+    }
+    qemu_mutex_unlock(&genesis_exec_lock);
+    genesis_log("cpu-tcg-release", id, 0);
 }
 
 static void genesis_run_vcpu(CPUState *cpu, int id)
@@ -1311,6 +1352,7 @@ static void *genesis_provider_main(void *arg)
         cpu = genesis_vcpu_cpu;
         qemu_mutex_unlock(&genesis_exec_lock);
         genesis_run_vcpu(cpu, id);
+        genesis_release_tcg(id);
         qemu_mutex_lock(&genesis_exec_lock);
         if (genesis_running_owner == id) {
             genesis_running_owner = -1;
