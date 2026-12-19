@@ -21,6 +21,8 @@ void genesis_note_exitcheck(CPUState *cpu);
 int genesis_provider_cpus_exec(CPUState *cpu);
 void genesis_provider_exec_atomic(CPUState *cpu);
 void genesis_cpu_supervise(CPUState *cpu);
+void genesis_note_wakeup(void);
+void genesis_note_local_cpu(CPUState *cpu);
 void genesis_note_serial(void);
 void genesis_note_serial_rc(int rc);
 void genesis_note_serial_chr(int connected);
@@ -49,6 +51,8 @@ static inline void genesis_note_exitcheck(CPUState *cpu) { (void)cpu; }
 static inline int genesis_provider_cpus_exec(CPUState *cpu) { (void)cpu; return 0; }
 static inline void genesis_provider_exec_atomic(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_supervise(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_wakeup(void) {}
+static inline void genesis_note_local_cpu(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_serial(void) {}
 static inline void genesis_note_serial_rc(int rc) { (void)rc; }
 static inline void genesis_note_serial_chr(int connected) { (void)connected; }

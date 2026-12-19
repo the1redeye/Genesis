@@ -220,6 +220,7 @@ try {
     report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
     report.guestProof=proof.marker||'';
     report.serialTail=debug.slice(-4096);
+    try{report.localCpuTail=mod.FS.readFile('/genesis-local-cpu.log',{encoding:'utf8'}).slice(-500);}catch{report.localCpuTail='';}
     return proof;
   };
   while(performance.now()<deadline && report.stage!=='failed'){
