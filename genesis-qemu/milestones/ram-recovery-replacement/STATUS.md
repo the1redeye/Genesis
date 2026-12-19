@@ -26,11 +26,20 @@ then provider 1 executed 11506 translation blocks while provider 0 stayed at
 1342507. CPU grants rose from 1312 to 1324. The browser assertion still required
 a 120-second soak, and this run used a shorter soak, so the process exited 1.
 
+## Full acceptance
+
+`full-acceptance-passed.log` and `full-acceptance-passed.json` record a passing
+`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` run.
+Soak was 156876 ms. Cache-drop verify succeeded after writing back dirty pages
+(commits 24405). RAM replicas went from 3 to 5. Provider 1 then executed 8743
+translation blocks while provider 0 stayed at 1905461. The guest did not reboot.
+Storage boot and repair also passed.
+
+The first dirty-tracking boot failed verify on page 9 because stores before the
+first writeback were not observed. That failure log is
+`dirty-track-verify-failed.log`.
+
 ## Outstanding issues
 
-- The full 120-second acceptance run has not yet passed on the handoff fix.
-- Dirty-page tracking is experimental until a rebuilt cache drop shows that guest
-  stores after writeback are written back and verify succeeds.
-- Combined CPU, RAM, and storage failover without a guest reboot still needs the
-  full acceptance run.
+- GitHub acceptance for this branch still has to finish on the pushed commit.
 - Peers in this test are simulated. They are not physical distribution.
