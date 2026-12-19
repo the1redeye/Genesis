@@ -478,9 +478,6 @@ static void genesis_fill_page(uint32_t page)
     }
     for (uint32_t i = 0; i < count; i++) {
         genesis_set(genesis_resident, page + i);
-        /* Prefetched neighbors can be modified through an already
-         * installed TLB entry, so treat every filled page as dirty. */
-        genesis_set(genesis_dirty, page + i);
     }
     genesis_fills += count;
     genesis_ram_resp++;
@@ -546,15 +543,35 @@ void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
         }
         cur = ((ram_addr_t)page + 1) * GENESIS_PAGE;
     }
-    /* Conservatively treat ensured pages as dirty so write-back cannot
-     * miss stores performed through the TCG TLB fast path. */
-    genesis_mark_dirty_range(offset, len);
     if (first_ensure) {
         genesis_log_serial_label("first-ensure-done");
     }
     if ((genesis_fills & 1023) == 0) {
         genesis_log("ram-progress", genesis_fills, genesis_commits);
     }
+}
+
+void genesis_ram_note_write(ram_addr_t addr, hwaddr len)
+{
+    ram_addr_t base, end;
+
+    genesis_fabric_load();
+    if (!genesis_ram_on || !genesis_ram_block || !len) {
+        return;
+    }
+    base = genesis_ram_block->offset;
+    end = base + genesis_ram_block->used_length;
+    if (addr >= end || addr + len <= base) {
+        return;
+    }
+    if (addr < base) {
+        len -= base - addr;
+        addr = base;
+    }
+    if (addr + len > end) {
+        len = end - addr;
+    }
+    genesis_mark_dirty_range(addr - base, len);
 }
 
 void genesis_ram_ensure_ptr(void *host, hwaddr len)
@@ -570,27 +587,49 @@ void genesis_ram_ensure_ptr(void *host, hwaddr len)
     genesis_ram_ensure(genesis_ram_block, p - genesis_ram_block->host, len ? len : 1);
 }
 
+static void genesis_reprotect_ram(void)
+{
+    CPUState *cpu;
+    ram_addr_t start, length;
+
+    if (!genesis_ram_block || !genesis_ram_block->host) {
+        return;
+    }
+    start = genesis_ram_block->offset;
+    length = genesis_ram_block->used_length;
+    /* Clear QEMU dirty bits so the next guest store takes the notdirty
+     * path, including stores that previously used a writable TLB entry. */
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_CODE);
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_VGA);
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_MIGRATION);
+    CPU_FOREACH(cpu) {
+        tlb_reset_dirty(cpu, (ram_addr_t)(uintptr_t)genesis_ram_block->host, length);
+    }
+}
+
 static void genesis_writeback_all(void)
 {
     if (!genesis_ram_on || !genesis_ram_block) {
         return;
     }
+    genesis_log("ram-dirty", genesis_bitmap_count(genesis_dirty),
+                genesis_bitmap_count(genesis_resident));
     for (uint32_t page = 0; page < genesis_page_count; ) {
-        /* TLB stores can land after the first ensure marked the page dirty
-         * and a writeback cleared that bit. Commit every resident page so
-         * the provider copy matches guest RAM before a cache drop. */
-        if (!genesis_bit(genesis_resident, page)) {
+        if (!genesis_bit(genesis_resident, page) ||
+            !genesis_bit(genesis_dirty, page)) {
             page++;
             continue;
         }
         uint32_t count = 1;
         while (count < GENESIS_BATCH && page + count < genesis_page_count &&
-               genesis_bit(genesis_resident, page + count)) {
+               genesis_bit(genesis_resident, page + count) &&
+               genesis_bit(genesis_dirty, page + count)) {
             count++;
         }
         genesis_writeback_range(page, count);
         page += count;
     }
+    genesis_reprotect_ram();
     genesis_log("ram-writeback", genesis_commits, genesis_fills);
 }
 
@@ -1290,6 +1329,10 @@ static void genesis_run_vcpu(CPUState *cpu, int id)
 {
     genesis_bind_tcg(id);
     genesis_become_vcpu(cpu, id);
+    /* Wasm TB instances are thread-local. Drop stale TLB entries so this
+     * provider refills RAM and instantiates translation blocks on its own
+     * core slot instead of using the previous provider's instance. */
+    tlb_flush(cpu);
     init_wasm32();
     qatomic_set(&cpu->exit_request, 1);
     qemu_mutex_lock_iothread();

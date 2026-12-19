@@ -13,6 +13,7 @@ bool genesis_cpu_active(void);
 void genesis_ram_register(RAMBlock *block);
 void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len);
 void genesis_ram_ensure_ptr(void *host, hwaddr len);
+void genesis_ram_note_write(ram_addr_t addr, hwaddr len);
 void genesis_fabric_poll(CPUState *cpu);
 void genesis_cpu_before_tb(CPUState *cpu);
 void genesis_cpu_after_tb(CPUState *cpu);
@@ -51,6 +52,8 @@ static inline void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr
 { (void)block; (void)offset; (void)len; }
 static inline void genesis_ram_ensure_ptr(void *host, hwaddr len)
 { (void)host; (void)len; }
+static inline void genesis_ram_note_write(ram_addr_t addr, hwaddr len)
+{ (void)addr; (void)len; }
 static inline void genesis_fabric_poll(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_before_tb(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_after_tb(CPUState *cpu) { (void)cpu; }

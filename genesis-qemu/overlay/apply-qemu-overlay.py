@@ -176,6 +176,35 @@ if 'genesis_ram_ensure' not in tlb:
     if tlb.count(old_tlb)!=1:
         raise SystemExit('Unexpected TLB RAM map site')
     cputlb.write_text(tlb.replace(old_tlb, new_tlb, 1))
+    tlb=cputlb.read_text()
+if 'genesis_ram_note_write' not in tlb:
+    if 'genesis-fabric.h' not in tlb:
+        tlb=tlb.replace('#include "qemu/osdep.h"\n',
+                        '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    old_notdirty='''    ram_addr_t ram_addr = mem_vaddr + full->xlat_section;
+
+    trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);'''
+    new_notdirty='''    ram_addr_t ram_addr = mem_vaddr + full->xlat_section;
+
+    genesis_ram_note_write(ram_addr, size);
+    trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);'''
+    if tlb.count(old_notdirty)!=1:
+        raise SystemExit('Unexpected notdirty write site')
+    cputlb.write_text(tlb.replace(old_notdirty, new_notdirty, 1))
+
+phys=physmem.read_text()
+if 'genesis_ram_note_write' not in phys:
+    if 'genesis-fabric.h' not in phys:
+        phys=phys.replace('#include "qemu/osdep.h"\n',
+                          '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    old_dirty='''    uint8_t dirty_log_mask = memory_region_get_dirty_log_mask(mr);
+    addr += memory_region_get_ram_addr(mr);'''
+    new_dirty='''    uint8_t dirty_log_mask = memory_region_get_dirty_log_mask(mr);
+    addr += memory_region_get_ram_addr(mr);
+    genesis_ram_note_write(addr, length);'''
+    if phys.count(old_dirty)!=1:
+        raise SystemExit('Unexpected DMA dirty site')
+    physmem.write_text(phys.replace(old_dirty, new_dirty, 1))
 
 cpu_exec=root/'accel/tcg/cpu-exec.c'
 exe=cpu_exec.read_text()
