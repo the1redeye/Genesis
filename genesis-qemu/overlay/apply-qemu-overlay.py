@@ -568,12 +568,20 @@ exit_exec=cpu_exec.read_text()
 if 'genesis_note_exitcheck' not in exit_exec:
     old_exit='''    /* Finally, check if we need to exit to the main loop.  */
     if (unlikely(qatomic_read(&cpu->exit_request))'''
-    new_exit='''    /* Finally, check if we need to exit to the main loop.  */
+    new_exit='''    genesis_after_interrupt(cpu);
+    /* Finally, check if we need to exit to the main loop.  */
     genesis_note_exitcheck(cpu);
     if (unlikely(qatomic_read(&cpu->exit_request))'''
     if exit_exec.count(old_exit)!=1:
         raise SystemExit('Unexpected exit-request site')
     cpu_exec.write_text(exit_exec.replace(old_exit, new_exit, 1))
+exit_exec=cpu_exec.read_text()
+if 'genesis_after_interrupt' not in exit_exec:
+    old_after='    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    new_after='    genesis_after_interrupt(cpu);\n    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    if exit_exec.count(old_after)!=1:
+        raise SystemExit('Unexpected post-interrupt site')
+    cpu_exec.write_text(exit_exec.replace(old_after, new_after, 1))
 mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'
@@ -664,4 +672,33 @@ if 'genesis_note_serial_bind' not in serial_isa_src:
         raise SystemExit('Unexpected ISA serial bind site')
     serial_isa_src=serial_isa_src.replace(old_isa, new_isa, 1)
 serial_isa.write_text(serial_isa_src)
+mt=mttcg.read_text()
+if 'genesis_note_local_cpu' not in mt:
+    old_wait='''        qatomic_set_mb(&cpu->exit_request, 0);
+        qemu_wait_io_event(cpu);
+    } while (!cpu->unplug || cpu_can_run(cpu));'''
+    new_wait='''        qatomic_set_mb(&cpu->exit_request, 0);
+        qemu_wait_io_event(cpu);
+        genesis_note_local_cpu(cpu);
+    } while (!cpu->unplug || cpu_can_run(cpu));'''
+    if mt.count(old_wait)!=1:
+        raise SystemExit('Unexpected MTTCG wait site for local CPU samples')
+    mttcg.write_text(mt.replace(old_wait, new_wait, 1))
+ops=root/'accel/tcg/tcg-accel-ops.c'
+ops_src=ops.read_text()
+if 'genesis-fabric.h' not in ops_src:
+    ops_src=ops_src.replace('#include "qemu/osdep.h"\n',
+                            '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_wakeup' not in ops_src:
+    old_kick='''    if (!qemu_cpu_is_self(cpu)) {
+        qemu_cpu_kick(cpu);
+    } else {'''
+    new_kick='''    if (!qemu_cpu_is_self(cpu)) {
+        qemu_cpu_kick(cpu);
+        genesis_note_wakeup();
+    } else {'''
+    if ops_src.count(old_kick)!=1:
+        raise SystemExit('Unexpected vCPU wakeup site')
+    ops_src=ops_src.replace(old_kick, new_kick, 1)
+ops.write_text(ops_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)
