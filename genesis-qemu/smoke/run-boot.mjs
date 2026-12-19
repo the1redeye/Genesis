@@ -369,7 +369,7 @@ try {
       report.lastProgress=performance.now();
       {const channel=await import('/genesis-ram/qemu-mailbox.mjs');report.liveDiag=channel.readFabricCounters();report.fabricCtrlReady=!!channel.fabricCtrl;report.fabricCmdReady=!!channel.fabricCommand;}
       try{report.fabricLog=(mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'})||'').slice(-500);}catch{}
-      console.log('GENESIS_BOOT_PROGRESS',JSON.stringify({stage:report.stage,ready:proof?.ready||false,heartbeats:report.heartbeatCount||0,replicasAfterLoss:report.replicasAfterLoss,ramFills:report.ramFills||0,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,cpuGrants:report.cpuGrants||0,reads:report.reads,ctrl:report.fabricCtrlReady,cmd:report.fabricCmdReady,diag:report.liveDiag,fabric:(report.fabricLog||'').slice(-240),serial:(report.serialTail||'').slice(-180)}));
+      console.log('GENESIS_BOOT_PROGRESS',JSON.stringify({stage:report.stage,ready:proof?.ready||false,heartbeats:report.heartbeatCount||0,replicasAfterLoss:report.replicasAfterLoss,ramFills:report.ramFills||0,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,cpuGrants:report.cpuGrants||0,reads:report.reads,debugBytes:(()=>{try{return mod.FS.readFile('/genesis-debug.log').length;}catch{return -1;}})(),ctrl:report.fabricCtrlReady,cmd:report.fabricCmdReady,diag:report.liveDiag,fabric:(report.fabricLog||'').slice(-240),serial:(report.serialTail||'').slice(-180)}));
     }
     await new Promise(resolve=>setTimeout(resolve,200));
   }

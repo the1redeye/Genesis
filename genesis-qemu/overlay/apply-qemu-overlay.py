@@ -209,25 +209,45 @@ if 'genesis_ram_register' not in pc_source:
     (root/'hw/i386/pc.c').write_text(pc_source)
 mttcg=root/'accel/tcg/tcg-accel-ops-mttcg.c'
 mt=mttcg.read_text()
-if 'genesis_provider_cpus_exec' not in mt:
+if 'genesis_cpu_supervise' not in mt and 'genesis_provider_cpus_exec' in mt:
+    mt=mt.replace(
+        '            r = genesis_cpu_active() ? genesis_provider_cpus_exec(cpu) : tcg_cpus_exec(cpu);',
+        '            r = tcg_cpus_exec(cpu);')
+    mt=mt.replace(
+        '''                if (genesis_cpu_active()) genesis_provider_exec_atomic(cpu);
+                else cpu_exec_step_atomic(cpu);''',
+        '                cpu_exec_step_atomic(cpu);')
+    old_loop='''    do {
+        if (cpu_can_run(cpu)) {'''
+    new_loop='''    if (genesis_cpu_active()) {
+        qemu_mutex_unlock_iothread();
+        genesis_cpu_supervise(cpu);
+        qemu_mutex_lock_iothread();
+    }
+
+    do {
+        if (cpu_can_run(cpu)) {'''
+    if mt.count(old_loop)!=1:
+        raise SystemExit('Unexpected MTTCG loop site for provider supervision')
+    mttcg.write_text(mt.replace(old_loop, new_loop, 1))
+    mt=mttcg.read_text()
+if 'genesis_cpu_supervise' not in mt:
     if 'genesis-fabric.h' not in mt:
         mt=mt.replace('#include "qemu/osdep.h"\n',
                       '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
-    old_exec='            r = tcg_cpus_exec(cpu);'
-    new_exec='            r = genesis_cpu_active() ? genesis_provider_cpus_exec(cpu) : tcg_cpus_exec(cpu);'
-    if mt.count(old_exec)!=1:
-        raise SystemExit('Unexpected MTTCG exec site')
-    mt=mt.replace(old_exec, new_exec, 1)
-    old_atomic='''                qemu_mutex_unlock_iothread();
-                cpu_exec_step_atomic(cpu);
-                qemu_mutex_lock_iothread();'''
-    new_atomic='''                qemu_mutex_unlock_iothread();
-                if (genesis_cpu_active()) genesis_provider_exec_atomic(cpu);
-                else cpu_exec_step_atomic(cpu);
-                qemu_mutex_lock_iothread();'''
-    if mt.count(old_atomic)!=1:
-        raise SystemExit('Unexpected MTTCG atomic exec site')
-    mttcg.write_text(mt.replace(old_atomic, new_atomic, 1))
+    old_loop='''    do {
+        if (cpu_can_run(cpu)) {'''
+    new_loop='''    if (genesis_cpu_active()) {
+        qemu_mutex_unlock_iothread();
+        genesis_cpu_supervise(cpu);
+        qemu_mutex_lock_iothread();
+    }
+
+    do {
+        if (cpu_can_run(cpu)) {'''
+    if mt.count(old_loop)!=1:
+        raise SystemExit('Unexpected MTTCG loop site for provider supervision')
+    mttcg.write_text(mt.replace(old_loop, new_loop, 1))
 
 irq_exec=cpu_exec.read_text()
 if 'genesis_note_interrupt' not in irq_exec:
@@ -252,4 +272,11 @@ if 'genesis_note_exitcheck' not in exit_exec:
     if exit_exec.count(old_exit)!=1:
         raise SystemExit('Unexpected exit-request site')
     cpu_exec.write_text(exit_exec.replace(old_exit, new_exit, 1))
+mt=mttcg.read_text()
+if 'if (!genesis_cpu_active())' not in mt:
+    old_init='    init_wasm32();\n'
+    if mt.count(old_init)!=1:
+        raise SystemExit('Unexpected wasm32 init site')
+    mttcg.write_text(mt.replace(old_init,
+        '    if (!genesis_cpu_active()) {\n        init_wasm32();\n    }\n', 1))
 print('Genesis RAM/CPU fabric hooks installed:', root)

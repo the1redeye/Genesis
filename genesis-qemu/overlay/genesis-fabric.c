@@ -57,8 +57,8 @@ enum {
     GD_IRQ, GD_TIMER, GD_DIRTY, GD_RESIDENT, GD_EXEC_PROVIDER,
     GD_PROVIDER_TB0, GD_PROVIDER_BEAT0 = GD_PROVIDER_TB0 + 4,
     GD_EXEC_RET = GD_PROVIDER_BEAT0 + 4, GD_IRQMASK, GD_EXITREQ, GD_HALTED,
-    GD_BEFORE,
-    GD_WORDS = GD_BEFORE + 1
+    GD_BEFORE, GD_EIP,
+    GD_WORDS = GD_EIP + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -80,7 +80,7 @@ static int genesis_exec_state; /* 0 idle, 1 requested, 2 running, 3 done */
 static int genesis_exec_owner;
 static uint64_t genesis_provider_tb[GENESIS_CPU_PROVIDERS];
 static uint64_t genesis_provider_beat[GENESIS_CPU_PROVIDERS];
-static int genesis_tls_provider = -1;
+static __thread int genesis_tls_provider = -1;
 static bool genesis_transfer_pending;
 
 static int genesis_thread_id(void)
@@ -761,6 +761,7 @@ void genesis_cpu_after_tb(CPUState *cpu)
         return;
     }
     genesis_tb++;
+    genesis_diag[GD_EIP] = (uint32_t)cpu_env(cpu)->eip;
     if (genesis_tls_provider >= 0) {
         genesis_provider_tb[genesis_tls_provider]++;
         genesis_provider_beat[genesis_tls_provider]++;
@@ -790,42 +791,100 @@ static void genesis_exec_sync_init(void)
     genesis_exec_sync_ready = true;
 }
 
+static CPUState *genesis_vcpu_cpu;
+static int genesis_running_owner = -1;
+static uint32_t genesis_exec_generation;
+
+static int genesis_requested_owner(void)
+{
+    int owner = genesis_cmd_owner();
+    if (owner < 0 || owner >= GENESIS_CPU_PROVIDERS) {
+        return genesis_owner_index;
+    }
+    return owner;
+}
+
+static void genesis_become_vcpu(CPUState *cpu, int id)
+{
+    qemu_mutex_lock_iothread();
+    qemu_thread_get_self(cpu->thread);
+    cpu->thread_id = qemu_get_thread_id();
+    cpu->neg.can_do_io = true;
+    current_cpu = cpu;
+    genesis_running_owner = id;
+    genesis_owner_index = id;
+    genesis_exec_generation++;
+    qemu_mutex_unlock_iothread();
+    genesis_log("cpu-provider-exec", id, genesis_exec_generation);
+}
+
+static void genesis_run_vcpu(CPUState *cpu, int id)
+{
+    genesis_become_vcpu(cpu, id);
+    init_wasm32();
+    qatomic_set(&cpu->exit_request, 1);
+    qemu_mutex_lock_iothread();
+    do {
+        if (genesis_requested_owner() != id) {
+            break;
+        }
+        if (cpu_can_run(cpu)) {
+            int r;
+            qemu_mutex_unlock_iothread();
+            r = tcg_cpus_exec(cpu);
+            genesis_diag[GD_EXEC_RET] = (uint32_t)r;
+            qemu_mutex_lock_iothread();
+            switch (r) {
+            case EXCP_DEBUG:
+                cpu_handle_guest_debug(cpu);
+                break;
+            case EXCP_HALTED:
+                break;
+            case EXCP_ATOMIC:
+                qemu_mutex_unlock_iothread();
+                cpu_exec_step_atomic(cpu);
+                qemu_mutex_lock_iothread();
+                break;
+            default:
+                break;
+            }
+        }
+        qatomic_set_mb(&cpu->exit_request, 0);
+        if (genesis_requested_owner() != id) {
+            break;
+        }
+        qemu_wait_io_event(cpu);
+    } while (!cpu->unplug || cpu_can_run(cpu));
+    qemu_mutex_unlock_iothread();
+}
+
 static void *genesis_provider_main(void *arg)
 {
     int id = (int)(intptr_t)arg;
     genesis_tls_provider = id;
     genesis_listen_cmd();
     rcu_register_thread();
-    init_wasm32();
     tcg_register_thread();
     genesis_log("cpu-provider-ready", id, 0);
     for (;;) {
         CPUState *cpu;
-        int kind;
         qemu_mutex_lock(&genesis_exec_lock);
-        while (genesis_exec_state != 1 || genesis_exec_owner != id) {
+        while (!genesis_vcpu_cpu || genesis_requested_owner() != id ||
+               genesis_running_owner == id) {
             qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
         }
-        genesis_exec_state = 2;
-        cpu = genesis_exec_cpu;
-        kind = genesis_exec_kind;
+        cpu = genesis_vcpu_cpu;
         qemu_mutex_unlock(&genesis_exec_lock);
-
-        current_cpu = cpu;
-        genesis_provider_beat[id]++;
-        if (kind == 2) {
-            cpu_exec_step_atomic(cpu);
-            genesis_exec_result = 0;
-        } else {
-            genesis_exec_result = tcg_cpus_exec(cpu);
-        }
-        genesis_diag[GD_EXEC_RET] = (uint32_t)genesis_exec_result;
-
+        genesis_run_vcpu(cpu, id);
         qemu_mutex_lock(&genesis_exec_lock);
-        genesis_exec_state = 3;
+        if (genesis_running_owner == id) {
+            genesis_running_owner = -1;
+        }
         qemu_cond_broadcast(&genesis_exec_cond);
         qemu_mutex_unlock(&genesis_exec_lock);
-        genesis_diag_refresh();
+        if (cpu->unplug) {
+            break;
+        }
     }
     return NULL;
 }
@@ -845,57 +904,41 @@ static void genesis_start_providers(void)
     genesis_providers_started = true;
 }
 
-static int genesis_dispatch(CPUState *cpu, int kind)
-{
-    int result;
-    if (qemu_mutex_iothread_locked()) {
-        genesis_diag[GD_CIRCULAR] = 1;
-        error_report("Genesis vCPU waiter holds the iothread lock");
-        abort();
-    }
-    genesis_start_providers();
-    genesis_publish_ctrl();
-    {
-        int owner = genesis_cmd_owner();
-        if (owner >= 0 && owner < GENESIS_CPU_PROVIDERS) {
-            genesis_owner_index = owner;
-        }
-    }
-    genesis_transfer_pending = false;
-    qemu_mutex_lock(&genesis_exec_lock);
-    genesis_exec_cpu = cpu;
-    genesis_exec_kind = kind;
-    genesis_exec_owner = genesis_owner_index;
-    genesis_exec_state = 1;
-    genesis_waiter_thread = 100;
-    genesis_diag[GD_LOCK_WAITER] = 100;
-    qemu_cond_broadcast(&genesis_exec_cond);
-    while (genesis_exec_state != 3) {
-        qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
-    }
-    result = genesis_exec_result;
-    genesis_exec_state = 0;
-    genesis_waiter_thread = -1;
-    genesis_diag[GD_LOCK_WAITER] = (uint32_t)-1;
-    qemu_mutex_unlock(&genesis_exec_lock);
-    return result;
-}
-
 int genesis_provider_cpus_exec(CPUState *cpu)
 {
-    genesis_fabric_load();
-    if (!genesis_cpu_on) {
-        return tcg_cpus_exec(cpu);
-    }
-    return genesis_dispatch(cpu, 1);
+    /* Fabric execution runs on the provider thread's MTTCG loop. */
+    return tcg_cpus_exec(cpu);
 }
 
 void genesis_provider_exec_atomic(CPUState *cpu)
 {
+    cpu_exec_step_atomic(cpu);
+}
+
+void genesis_cpu_supervise(CPUState *cpu)
+{
+    int seen = -1;
     genesis_fabric_load();
     if (!genesis_cpu_on) {
-        cpu_exec_step_atomic(cpu);
         return;
     }
-    genesis_dispatch(cpu, 2);
+    genesis_publish_ctrl();
+    genesis_start_providers();
+    qemu_mutex_lock(&genesis_exec_lock);
+    genesis_vcpu_cpu = cpu;
+    qemu_cond_broadcast(&genesis_exec_cond);
+    qemu_mutex_unlock(&genesis_exec_lock);
+    while (!cpu->unplug) {
+        int owner = genesis_requested_owner();
+        if (owner != seen) {
+            seen = owner;
+            cpu_exit(cpu);
+            qemu_cpu_kick(cpu);
+            qemu_mutex_lock(&genesis_exec_lock);
+            qemu_cond_broadcast(&genesis_exec_cond);
+            qemu_mutex_unlock(&genesis_exec_lock);
+        }
+        g_usleep(10000);
+        genesis_diag_refresh();
+    }
 }
