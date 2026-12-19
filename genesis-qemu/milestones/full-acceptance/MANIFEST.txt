@@ -1,0 +1,15 @@
+Milestone: full distributed CPU, RAM, and storage acceptance
+Source commit: 5e9f5227d5d737cc03e26b087ad994e048eeed8e
+Command: node smoke/browser-test.cjs --linux-iso --socket-peers --distributed
+Result: GENESIS_QEMU_LINUX_DISTRIBUTED_CPU_RAM_PASSED and GENESIS_QEMU_LINUX_STORAGE_BOOT_AND_REPAIR_PASSED
+Guest proof: GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=6.12.11-tinycore64
+Soak: 156876 ms
+Guest reboot: false
+RAM cache drop: verify passed, TLB flush recorded, provider fills after drop 35759
+RAM replicas: 3 after loss, 5 after repair
+CPU owner after loss: cpu-peer-1
+Provider 0 translation blocks at loss: 1905461
+Provider 1 translation blocks after replacement: 8743
+WASM SHA-256: e6978b434e795deb02baba98d16ad3cb223260737167791e32b32bbd4969501e
+Peers in this run were simulated socket and worker peers on one host.
+The soak milestone WASM in ../linux-pid1-soak/ is a different binary and is unchanged.
