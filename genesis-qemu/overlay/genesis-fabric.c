@@ -130,6 +130,9 @@ EM_JS(void, genesis_listen_cmd, (void), {
         if (m && m.cmd === 'genesis-fabric-cmd-set' && m.buffer instanceof SharedArrayBuffer) {
             globalThis.genesisCmd = new Int32Array(m.buffer);
         }
+        if (m && m.cmd === 'genesis-fabric-ctrl-set' && m.buffer instanceof SharedArrayBuffer) {
+            globalThis.genesisCtrl = new Int32Array(m.buffer);
+        }
     });
 });
 
@@ -584,10 +587,24 @@ static void genesis_writeback_all(void)
     genesis_log("ram-writeback", genesis_commits, genesis_fills);
 }
 
+static void genesis_abort_log(const char *why, uint32_t page)
+{
+    FILE *log = fopen("/genesis-abort.log", "a");
+    if (log) {
+        fprintf(log, "%s page %u eip %u halted %d fills %lu commits %lu\n",
+                why, page,
+                genesis_sample_cpu ? (unsigned)cpu_env(genesis_sample_cpu)->eip : 0,
+                genesis_sample_cpu ? genesis_sample_cpu->halted : -1,
+                (unsigned long)genesis_fills, (unsigned long)genesis_commits);
+        fclose(log);
+    }
+}
+
 static void genesis_drop_cache(CPUState *cpu)
 {
     CPUState *it;
     bool unlock = !qemu_mutex_iothread_locked();
+    genesis_abort_log("drop-start", 0);
     if (unlock) {
         qemu_mutex_lock_iothread();
     }
@@ -604,6 +621,7 @@ static void genesis_drop_cache(CPUState *cpu)
             memcpy(saved, src, GENESIS_PAGE);
             if (genesis_ram_io_js(genesis_ram_token, 0, (int)page, 1, src, GENESIS_TIMEOUT_MS) != 0 ||
                 memcmp(saved, src, GENESIS_PAGE) != 0) {
+                genesis_abort_log("ram-verify-failed", page);
                 error_report("Genesis RAM verify failed for page %u", page);
                 abort();
             }
@@ -623,6 +641,7 @@ static void genesis_drop_cache(CPUState *cpu)
      * reach a safe point. TLB flush is sufficient here: later RAM fills
      * repopulate the cache before the next data access. */
     genesis_log("ram-drop", genesis_fills, genesis_commits);
+    genesis_abort_log("drop-done", 0);
 }
 
 static uint32_t genesis_pack(CPUState *cpu, uint8_t *out)
@@ -1196,8 +1215,24 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     }
 }
 
+static void genesis_bind_tcg(int id)
+{
+    /* The shared TCG context belongs only to the provider that is executing. */
+    qemu_mutex_lock(&genesis_exec_lock);
+    if (!genesis_tcg_registered) {
+        tcg_register_thread();
+        genesis_shared_tcg = tcg_ctx;
+        genesis_tcg_registered = true;
+    } else {
+        tcg_ctx = genesis_shared_tcg;
+    }
+    qemu_mutex_unlock(&genesis_exec_lock);
+    genesis_log("cpu-tcg-owner", id, 0);
+}
+
 static void genesis_run_vcpu(CPUState *cpu, int id)
 {
+    genesis_bind_tcg(id);
     genesis_become_vcpu(cpu, id);
     init_wasm32();
     qatomic_set(&cpu->exit_request, 1);
@@ -1255,18 +1290,6 @@ static void *genesis_provider_main(void *arg)
     genesis_tls_provider = id;
     genesis_listen_cmd();
     rcu_register_thread();
-    /* One guest vCPU means one TCG context and one code region. Extra
-     * registrations overflow tcg_ctxs and leave later allocations unable
-     * to grow after the first region fills. */
-    qemu_mutex_lock(&genesis_exec_lock);
-    if (!genesis_tcg_registered) {
-        tcg_register_thread();
-        genesis_shared_tcg = tcg_ctx;
-        genesis_tcg_registered = true;
-    } else {
-        tcg_ctx = genesis_shared_tcg;
-    }
-    qemu_mutex_unlock(&genesis_exec_lock);
     genesis_log("cpu-provider-ready", id, 0);
     for (;;) {
         CPUState *cpu;

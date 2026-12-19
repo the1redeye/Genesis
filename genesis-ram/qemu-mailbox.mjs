@@ -23,6 +23,16 @@ export function bindFabricCommand(command) {
   }
 }
 
+export function bindFabricCtrl(ctrl) {
+  fabricCtrl = ctrl;
+  for (const worker of fabricWorkers) {
+    try {
+      worker.postMessage({cmd:'genesis-fabric-ctrl-set', buffer:ctrl.buffer});
+      fabricDiag.posts++;
+    } catch {}
+  }
+}
+
 export function readFabricCounters() {
   if (!fabricCounters) return null;
   const n = fabricCounters.length;
@@ -38,6 +48,9 @@ export function attachGenesisRamToWorker(worker) {
   if (fabricCommand) {
     try { worker.postMessage({cmd:'genesis-fabric-cmd-set', buffer:fabricCommand.buffer}); fabricDiag.posts++; } catch {}
   }
+  if (fabricCtrl) {
+    try { worker.postMessage({cmd:'genesis-fabric-ctrl-set', buffer:fabricCtrl.buffer}); fabricDiag.posts++; } catch {}
+  }
   worker.addEventListener('message', event => {
     const m = event.data;
     if (m?.cmd === 'genesis-fabric-cmd-v147' && m.buffer instanceof SharedArrayBuffer) {
@@ -49,7 +62,7 @@ export function attachGenesisRamToWorker(worker) {
     }
     if (m?.cmd === 'genesis-fabric-ctrl-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
-      fabricCtrl = new Int32Array(m.buffer);
+      bindFabricCtrl(new Int32Array(m.buffer));
       return;
     }
     if (m?.cmd === 'genesis-fabric-diag-v147' && m.buffer instanceof SharedArrayBuffer) {
