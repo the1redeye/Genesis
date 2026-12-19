@@ -67,3 +67,5 @@ Enrollment ignored a client `physical: true` claim from this host.
 `physicalNetworkPeers` was false.
 
 No foreign provider answered discovery on this network. QEMU guest execution still uses simulated providers on one device. Remote CPU execution is refused until that device runs a QEMU provider.
+
+`node genesis-qemu/devices/coordinator.mjs` starts a token-protected enrollment listener for agents on other machines. A loopback enrollment request is still rejected as physical proof. No second machine has enrolled.

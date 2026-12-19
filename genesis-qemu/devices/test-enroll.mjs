@@ -24,6 +24,19 @@ try {
   assert.equal(listed.providers.find(p => p.id === cpu.id).online, false);
   assert.equal(listed.providers.find(p => p.id === replacement.id).role, 'cpu');
   assert.equal(storage.role, 'storage');
+  const guarded = createEnrollment();
+  const lan = await serveEnrollment(guarded, 0, '127.0.0.1', 'enroll-token-enroll-token-enroll');
+  try {
+    const denied = await fetch('http://127.0.0.1:' + lan.port + '/v1/providers');
+    assert.equal(denied.status, 401);
+    const allowed = await fetch('http://127.0.0.1:' + lan.port + '/v1/providers', {
+      headers: {authorization: 'Bearer enroll-token-enroll-token-enroll'}
+    });
+    assert.equal(allowed.status, 200);
+    assert.equal((await allowed.json()).physicalNetworkPeers, false);
+  } finally {
+    lan.server.close();
+  }
   console.log('GENESIS_PROVIDER_ENROLLMENT_PASSED', JSON.stringify({providers: listed.providers.length, physicalNetworkPeers: false}));
 } finally {
   server.close();

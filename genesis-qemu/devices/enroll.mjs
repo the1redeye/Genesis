@@ -57,12 +57,13 @@ export function createEnrollment({origin, staleMs = 5000} = {}) {
   return {enroll, heartbeat, replace, list, expire, origin};
 }
 
-export function serveEnrollment(enrollment, port = 0) {
+export function serveEnrollment(enrollment, port = 0, host = '127.0.0.1', token = '') {
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json');
     const send = (code, body) => { res.writeHead(code); res.end(JSON.stringify(body)); };
     try {
+      if (token && req.headers.authorization !== 'Bearer ' + token) return send(401, {error: 'Unauthorized'});
       if (req.method === 'GET' && req.url === '/v1/providers') {
         enrollment.expire();
         return send(200, {providers: enrollment.list(), physicalNetworkPeers: enrollment.list().some(p => p.physical && p.online)});
@@ -79,5 +80,5 @@ export function serveEnrollment(enrollment, port = 0) {
       send(400, {error: String(error.message || error)});
     }
   });
-  return new Promise(resolve => server.listen(port, '127.0.0.1', () => resolve({server, port: server.address().port})));
+  return new Promise(resolve => server.listen(port, host, () => resolve({server, host, port: server.address().port})));
 }
