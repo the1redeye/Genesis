@@ -179,7 +179,7 @@ if 'genesis_ram_ensure' not in tlb:
 
 cpu_exec=root/'accel/tcg/cpu-exec.c'
 exe=cpu_exec.read_text()
-if 'genesis_cpu_before_tb' not in exe or 'genesis_cpu_transfer_pending' not in exe:
+if 'genesis_cpu_before_tb' not in exe or 'cpu_exit(cpu);\n        *tb_exit = TB_EXIT_REQUESTED;' not in exe:
     if 'genesis-fabric.h' not in exe:
         exe=exe.replace('#include "qemu/osdep.h"\n',
                         '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
@@ -188,6 +188,7 @@ if 'genesis_cpu_before_tb' not in exe or 'genesis_cpu_transfer_pending' not in e
     new_loop='''    trace_exec_tb(tb, pc);
     genesis_cpu_before_tb(cpu);
     if (genesis_cpu_transfer_pending()) {
+        cpu_exit(cpu);
         *tb_exit = TB_EXIT_REQUESTED;
         return;
     }
@@ -197,8 +198,18 @@ if 'genesis_cpu_before_tb' not in exe or 'genesis_cpu_transfer_pending' not in e
     genesis_cpu_before_tb(cpu);
     tb = cpu_tb_exec(cpu, tb, tb_exit);
     genesis_cpu_after_tb(cpu);'''
-    if 'genesis_cpu_transfer_pending' not in exe:
-        if exe.count(prior_loop)==1:
+    stale_loop='''    trace_exec_tb(tb, pc);
+    genesis_cpu_before_tb(cpu);
+    if (genesis_cpu_transfer_pending()) {
+        *tb_exit = TB_EXIT_REQUESTED;
+        return;
+    }
+    tb = cpu_tb_exec(cpu, tb, tb_exit);
+    genesis_cpu_after_tb(cpu);'''
+    if exe.count(new_loop)!=1:
+        if exe.count(stale_loop)==1:
+            exe=exe.replace(stale_loop, new_loop, 1)
+        elif exe.count(prior_loop)==1:
             exe=exe.replace(prior_loop, new_loop, 1)
         elif exe.count(old_loop)==1:
             exe=exe.replace(old_loop, new_loop, 1)
@@ -213,7 +224,9 @@ if 'genesis_cpu_before_tb' not in exe or 'genesis_cpu_transfer_pending' not in e
         /* execute the generated code */
         trace_exec_tb(tb, pc);
         genesis_cpu_before_tb(cpu);
-        if (!genesis_cpu_transfer_pending()) {
+        if (genesis_cpu_transfer_pending()) {
+            cpu_exit(cpu);
+        } else {
             cpu_tb_exec(cpu, tb, &tb_exit);
             genesis_cpu_after_tb(cpu);
         }
@@ -225,8 +238,19 @@ if 'genesis_cpu_before_tb' not in exe or 'genesis_cpu_transfer_pending' not in e
         cpu_tb_exec(cpu, tb, &tb_exit);
         genesis_cpu_after_tb(cpu);
         cpu_exec_exit(cpu);'''
+    stale_atomic='''        cpu_exec_enter(cpu);
+        /* execute the generated code */
+        trace_exec_tb(tb, pc);
+        genesis_cpu_before_tb(cpu);
+        if (!genesis_cpu_transfer_pending()) {
+            cpu_tb_exec(cpu, tb, &tb_exit);
+            genesis_cpu_after_tb(cpu);
+        }
+        cpu_exec_exit(cpu);'''
     if exe.count(new_atomic)!=1:
-        if exe.count(prior_atomic)==1:
+        if exe.count(stale_atomic)==1:
+            exe=exe.replace(stale_atomic, new_atomic, 1)
+        elif exe.count(prior_atomic)==1:
             exe=exe.replace(prior_atomic, new_atomic, 1)
         elif exe.count(old_atomic)==1:
             exe=exe.replace(old_atomic, new_atomic, 1)

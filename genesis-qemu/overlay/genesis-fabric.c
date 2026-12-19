@@ -1289,7 +1289,7 @@ static void genesis_run_vcpu(CPUState *cpu, int id)
     qatomic_set(&cpu->exit_request, 1);
     qemu_mutex_lock_iothread();
     do {
-        if (genesis_requested_owner() != id) {
+        if (genesis_cpu_transfer_pending() || genesis_requested_owner() != id) {
             break;
         }
         if (!qemu_cpu_is_self(cpu)) {
@@ -1326,7 +1326,7 @@ static void genesis_run_vcpu(CPUState *cpu, int id)
             }
         }
         qatomic_set_mb(&cpu->exit_request, 0);
-        if (genesis_requested_owner() != id) {
+        if (genesis_cpu_transfer_pending() || genesis_requested_owner() != id) {
             break;
         }
         genesis_phase = 8;
