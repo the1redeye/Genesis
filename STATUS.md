@@ -10,6 +10,8 @@ The pull request was then merged into `genesis-v146-build` as `26ad0fd`.
 The cancelled push runs on the pull request branch were concurrency cancellations, not failed acceptance steps.
 Build 53 remains the earlier failure: the distributed boot passed, and the pair test returned a quota error instead of a fleet conflict. That ordering is fixed.
 
+Build 66 on the merge commit `26ad0fd` was cancelled during the QEMU compile. Pull request 2 started another acceptance run, and the workflow used one concurrency group for every branch, so the new run cancelled the merge run. The concurrency group is now per branch. Build 66 still needs a re-run. Build 65 remains the last completed acceptance pass.
+
 Tags `full-acceptance-ad97`, `linux-pid1-soak-ad97`, and `recovery-linux-soak-0911` are unchanged.
 
 ## Phone package
