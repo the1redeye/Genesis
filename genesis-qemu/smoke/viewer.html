@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis guest viewer</title>
+<style>
+body{margin:0;background:#0c1720;color:#f3f7f9;font:15px/1.45 system-ui;padding:14px}
+h1{font-size:1.25rem}
+pre{white-space:pre-wrap;background:#000;color:#d7ffe9;min-height:220px;padding:10px;border-radius:10px;overflow:auto}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+dt{color:#b2c6d0} dd{margin:0;text-align:right}
+</style>
+<h1>Genesis guest viewer</h1>
+<p id="note">This page observes the host-owned guest. Closing it does not stop Linux.</p>
+<pre id="console">Waiting for the guest console…</pre>
+<dl>
+<dt>Stage</dt><dd id="stage">—</dd>
+<dt>Guest heartbeat</dt><dd id="beat">—</dd>
+<dt>CPU owner</dt><dd id="owner">—</dd>
+<dt>Provider 0 blocks</dt><dd id="tb0">—</dd>
+<dt>Provider 1 blocks</dt><dd id="tb1">—</dd>
+<dt>RAM fills</dt><dd id="fills">—</dd>
+<dt>Storage reads</dt><dd id="reads">—</dd>
+</dl>
+<script>
+async function refresh(){
+  try{
+    const report=await (await fetch('/owner/status',{cache:'no-store'})).json();
+    document.getElementById('console').textContent=report.serialTail||report.guestProof||'Guest console is starting.';
+    document.getElementById('stage').textContent=report.stage||'—';
+    document.getElementById('beat').textContent=report.heartbeatCount??'—';
+    document.getElementById('owner').textContent=report.liveDiag?.runningOwner??'—';
+    document.getElementById('tb0').textContent=report.liveDiag?.providerTb0??'—';
+    document.getElementById('tb1').textContent=report.liveDiag?.providerTb1??'—';
+    document.getElementById('fills').textContent=report.ramFills??'—';
+    document.getElementById('reads').textContent=report.reads??'—';
+  }catch(error){
+    document.getElementById('note').textContent=String(error.message||error);
+  }
+}
+refresh();
+setInterval(refresh,1000);
+</script>
+</html>

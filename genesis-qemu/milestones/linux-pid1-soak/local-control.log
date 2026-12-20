@@ -1,0 +1,143 @@
+PATCHED_QEMU_LINUX_CD_CONTROL_PASSED
+{
+  "stage": "passed",
+  "booted": true,
+  "mailboxRequests": 0,
+  "mailboxFailures": 0,
+  "reads": 0,
+  "readsAfterLoss": 0,
+  "readProviderIds": [],
+  "replicasBefore": 0,
+  "replicasAfterLoss": null,
+  "replicasAfterRepair": null,
+  "errors": [],
+  "cpuRamDistributed": false,
+  "linuxBooted": true,
+  "ramBackend": "local-qemu",
+  "cpuBackend": "local-qemu-tcg",
+  "peerKind": "simulated-workers",
+  "guestSwapIsPhysicalRam": false,
+  "recoveryMode": "none",
+  "providerMode": "local-control",
+  "terminatedProviderPids": [],
+  "readProvidersAfterLoss": [],
+  "guestMode": "linux",
+  "guestBootObserved": true,
+  "readBytes": 0,
+  "readBytesAfterLoss": 0,
+  "heartbeatBeforeRepair": null,
+  "heartbeatAtRepairCompletion": null,
+  "heartbeatAfterRepair": null,
+  "ptyReady": true,
+  "isoBytes": 24555520,
+  "isoSha256": "f941e9e3d75c599f65c58c21a94a51e9c52e271d65b34043177d8c78d1bb4ef6",
+  "fixtureNativeControl": true,
+  "expectedKernel": "6.12.11-tinycore64",
+  "tcgThreadMode": "multi",
+  "guestVcpus": 1,
+  "moduleReady": true,
+  "guestKernel": "6.12.11-tinycore64",
+  "heartbeatCount": 3,
+  "guestProof": "GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=6.12.11-tinycore64",
+  "serialTail": "\r\nISOLINUX 6.04 20240408  Copyright (C) 1994-2015 H. Peter Anvin et al\r\nLoading /boot/vmlinuz64... ok\r\nLoading /boot/genesis-initrd.gz...ok\r\ntsc: Unable to calibrate against PIT\r\nacpi PNP0A03:00: fail to add MMCONFIG information, can't access extended configuration space under this bridge\r\nHangcheck: starting hangcheck timer 0.9.1 (tick is 180 seconds, margin is 60 seconds).\r\nintel_powerclamp: CPU does not support MWAIT\r\namd_pstate: the _CPC object is not present in SBIOS or ACPI disabled\r\nGENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=6.12.11-tinycore64\r\nGENESIS_LINUX_HEARTBEAT sequence=1\r\nGENESIS_LINUX_HEARTBEAT sequence=2\r\nGENESIS_LINUX_HEARTBEAT sequence=3\r\n",
+  "localCpuTail": "rq 2 exit 0 eip 2168523301 eflags 582 canrun 1 tid 42 vclk 2811475564 hclk 3229692800 apic_init 207926 apic_expiry 2814622736 pending 1 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166432205 eflags 710 canrun 1 tid 42 vclk 3616530496 hclk 4034692800 apic_init 207926 apic_expiry 3619716080 pending 1 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2165031496 eflags 662 canrun 1 tid 42 vclk 123368132 hclk 541725504 apic_init 207926 apic_expiry 126515296 pending 1 tpr 16 irr 236 isr -1\nhalted 0 irq 0 exit 0 eip 2174556976 eflags 647 canrun 1 tid 42 vclk 487608122 hclk 905725504 apic_init 190162 apic_expiry 488870701 pending 1 tpr 16 irr -1 isr -1\nhalted 0 irq 2 exit 0 eip 2168253358 eflags 642 canrun 1 tid 42 vclk 1011523161 hclk 1429725504 apic_init 33048 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2170494408 eflags 646 canrun 1 tid 42 vclk 1856883268 hclk 2275725504 apic_init 188763 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166784353 eflags 582 canrun 1 tid 42 vclk 2740243132 hclk 3158725504 apic_init 135623 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 0 exit 0 eip 2174556976 eflags 147 canrun 1 tid 42 vclk 3196258268 hclk 3614725504 apic_init 177827 apic_expiry 3196778321 pending 1 tpr 16 irr -1 isr -1\nhalted 0 irq 2 exit 0 eip 2166408656 eflags 582 canrun 1 tid 42 vclk 3823593229 hclk 4241725504 apic_init 189464 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166110386 eflags 130 canrun 1 tid 42 vclk 395495806 hclk 813758208 apic_init 180509 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2168645845 eflags 530 canrun 1 tid 42 vclk 1265275836 hclk 1683758208 apic_init 181122 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2182587365 eflags 662 canrun 1 tid 42 vclk 2118615924 hclk 2536758208 apic_init 180066 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2168591968 eflags 150 canrun 1 tid 42 vclk 2975255816 hclk 3393758208 apic_init 183599 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166397212 eflags 514 canrun 1 tid 42 vclk 3828595904 hclk 4246758208 apic_init 181918 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2165105232 eflags 147 canrun 1 tid 42 vclk 386983589 hclk 805790912 apic_init 180557 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2165412151 eflags 70 canrun 1 tid 42 vclk 1243613471 hclk 1661790912 apic_init 182216 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166864246 eflags 646 canrun 1 tid 42 vclk 2100343696 hclk 2518790912 apic_init 182307 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2166413323 eflags 646 canrun 1 tid 42 vclk 2956938667 hclk 3375790912 apic_init 185520 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2686541593 eflags 582 canrun 1 tid 42 vclk 3836923530 hclk 4255790912 apic_init 191128 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2174749584 eflags 6 canrun 1 tid 42 vclk 405331234 hclk 823823616 apic_init 186645 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 4585071 eflags 518 canrun 1 tid 42 vclk 1265291195 hclk 1683823616 apic_init 192559 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2274471913 eflags 582 canrun 1 tid 42 vclk 2118656185 hclk 2536823616 apic_init 192127 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2174703552 eflags 658 canrun 1 tid 42 vclk 2971986263 hclk 3390823616 apic_init 194817 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\nhalted 0 irq 2 exit 0 eip 2174746893 eflags 70 canrun 1 tid 42 vclk 3828656185 hclk 4246823616 apic_init 188983 apic_expiry 4294967295 pending 0 tpr 16 irr 236 isr -1\n",
+  "terminalTail": "ISOLINUX 6.04 20240408  Copyright (C) 1994-2015 H. Peter Anvin et al\nLoading /boot/vmlinuz64... ok\nLoading /boot/genesis-initrd.gz...ok\ntsc: Unable to calibrate against PIT\nacpi PNP0A03:00: fail to add MMCONFIG information, can't access extended configu\nration space under this bridge\nHangcheck: starting hangcheck timer 0.9.1 (tick is 180 seconds, margin is 60 sec\nonds).\nintel_powerclamp: CPU does not support MWAIT\namd_pstate: the _CPC object is not present in SBIOS or ACPI disabled\nGENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=6.12.11-tinycore64\nGENESIS_LINUX_HEARTBEAT sequence=1\nGENESIS_LINUX_HEARTBEAT sequence=2",
+  "fsEntries": [
+    ".",
+    "..",
+    "tmp",
+    "home",
+    "dev",
+    "proc",
+    "rom",
+    "genesis-linux.iso",
+    "genesis-driver.log",
+    "genesis-debug.log",
+    "genesis-serial-mirror.log",
+    "genesis-local-cpu.log"
+  ],
+  "lastMirror": 32541.620000001043,
+  "driverTrace": "GENESIS_DRIVER registered 0 0\n",
+  "serialMirror": "8 tid 42\n1 0\nchr 17150528\ndev 40980600 byte 10 hd 17150528 live 17150528 tid 42\n"
+}
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 32 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 46 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 46 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+log: GENESIS_SERIAL_MIRROR 8 tid 42
+1 0
+chr 17150528
+dev 40980600 byte 10 hd 17150528 live 17150528 tid 42
+
+TEST_EXIT:0

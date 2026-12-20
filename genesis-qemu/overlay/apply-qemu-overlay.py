@@ -176,10 +176,39 @@ if 'genesis_ram_ensure' not in tlb:
     if tlb.count(old_tlb)!=1:
         raise SystemExit('Unexpected TLB RAM map site')
     cputlb.write_text(tlb.replace(old_tlb, new_tlb, 1))
+    tlb=cputlb.read_text()
+if 'genesis_ram_note_write' not in tlb:
+    if 'genesis-fabric.h' not in tlb:
+        tlb=tlb.replace('#include "qemu/osdep.h"\n',
+                        '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    old_notdirty='''    ram_addr_t ram_addr = mem_vaddr + full->xlat_section;
+
+    trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);'''
+    new_notdirty='''    ram_addr_t ram_addr = mem_vaddr + full->xlat_section;
+
+    genesis_ram_note_write(ram_addr, size);
+    trace_memory_notdirty_write_access(mem_vaddr, ram_addr, size);'''
+    if tlb.count(old_notdirty)!=1:
+        raise SystemExit('Unexpected notdirty write site')
+    cputlb.write_text(tlb.replace(old_notdirty, new_notdirty, 1))
+
+phys=physmem.read_text()
+if 'genesis_ram_note_write' not in phys:
+    if 'genesis-fabric.h' not in phys:
+        phys=phys.replace('#include "qemu/osdep.h"\n',
+                          '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+    old_dirty='''    uint8_t dirty_log_mask = memory_region_get_dirty_log_mask(mr);
+    addr += memory_region_get_ram_addr(mr);'''
+    new_dirty='''    uint8_t dirty_log_mask = memory_region_get_dirty_log_mask(mr);
+    addr += memory_region_get_ram_addr(mr);
+    genesis_ram_note_write(addr, length);'''
+    if phys.count(old_dirty)!=1:
+        raise SystemExit('Unexpected DMA dirty site')
+    physmem.write_text(phys.replace(old_dirty, new_dirty, 1))
 
 cpu_exec=root/'accel/tcg/cpu-exec.c'
 exe=cpu_exec.read_text()
-if 'genesis_cpu_before_tb' not in exe:
+if 'genesis_cpu_before_tb' not in exe or 'cpu_exit(cpu);\n        *tb_exit = TB_EXIT_REQUESTED;' not in exe:
     if 'genesis-fabric.h' not in exe:
         exe=exe.replace('#include "qemu/osdep.h"\n',
                         '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
@@ -187,11 +216,34 @@ if 'genesis_cpu_before_tb' not in exe:
     tb = cpu_tb_exec(cpu, tb, tb_exit);'''
     new_loop='''    trace_exec_tb(tb, pc);
     genesis_cpu_before_tb(cpu);
+    if (genesis_cpu_transfer_pending()) {
+        cpu_exit(cpu);
+        *tb_exit = TB_EXIT_REQUESTED;
+        return;
+    }
     tb = cpu_tb_exec(cpu, tb, tb_exit);
     genesis_cpu_after_tb(cpu);'''
-    if exe.count(old_loop)!=1:
-        raise SystemExit('Unexpected cpu_loop_exec_tb site')
-    exe=exe.replace(old_loop, new_loop, 1)
+    prior_loop='''    trace_exec_tb(tb, pc);
+    genesis_cpu_before_tb(cpu);
+    tb = cpu_tb_exec(cpu, tb, tb_exit);
+    genesis_cpu_after_tb(cpu);'''
+    stale_loop='''    trace_exec_tb(tb, pc);
+    genesis_cpu_before_tb(cpu);
+    if (genesis_cpu_transfer_pending()) {
+        *tb_exit = TB_EXIT_REQUESTED;
+        return;
+    }
+    tb = cpu_tb_exec(cpu, tb, tb_exit);
+    genesis_cpu_after_tb(cpu);'''
+    if exe.count(new_loop)!=1:
+        if exe.count(stale_loop)==1:
+            exe=exe.replace(stale_loop, new_loop, 1)
+        elif exe.count(prior_loop)==1:
+            exe=exe.replace(prior_loop, new_loop, 1)
+        elif exe.count(old_loop)==1:
+            exe=exe.replace(old_loop, new_loop, 1)
+        else:
+            raise SystemExit('Unexpected cpu_loop_exec_tb site')
     old_atomic='''        cpu_exec_enter(cpu);
         /* execute the generated code */
         trace_exec_tb(tb, pc);
@@ -201,12 +253,39 @@ if 'genesis_cpu_before_tb' not in exe:
         /* execute the generated code */
         trace_exec_tb(tb, pc);
         genesis_cpu_before_tb(cpu);
+        if (genesis_cpu_transfer_pending()) {
+            cpu_exit(cpu);
+        } else {
+            cpu_tb_exec(cpu, tb, &tb_exit);
+            genesis_cpu_after_tb(cpu);
+        }
+        cpu_exec_exit(cpu);'''
+    prior_atomic='''        cpu_exec_enter(cpu);
+        /* execute the generated code */
+        trace_exec_tb(tb, pc);
+        genesis_cpu_before_tb(cpu);
         cpu_tb_exec(cpu, tb, &tb_exit);
         genesis_cpu_after_tb(cpu);
         cpu_exec_exit(cpu);'''
-    if exe.count(old_atomic)!=1:
-        raise SystemExit('Unexpected atomic TB exec site')
-    cpu_exec.write_text(exe.replace(old_atomic, new_atomic, 1))
+    stale_atomic='''        cpu_exec_enter(cpu);
+        /* execute the generated code */
+        trace_exec_tb(tb, pc);
+        genesis_cpu_before_tb(cpu);
+        if (!genesis_cpu_transfer_pending()) {
+            cpu_tb_exec(cpu, tb, &tb_exit);
+            genesis_cpu_after_tb(cpu);
+        }
+        cpu_exec_exit(cpu);'''
+    if exe.count(new_atomic)!=1:
+        if exe.count(stale_atomic)==1:
+            exe=exe.replace(stale_atomic, new_atomic, 1)
+        elif exe.count(prior_atomic)==1:
+            exe=exe.replace(prior_atomic, new_atomic, 1)
+        elif exe.count(old_atomic)==1:
+            exe=exe.replace(old_atomic, new_atomic, 1)
+        else:
+            raise SystemExit('Unexpected atomic TB exec site')
+    cpu_exec.write_text(exe)
 
 pc_source=(root/'hw/i386/pc.c').read_text()
 pc_changed=False
@@ -568,13 +647,82 @@ exit_exec=cpu_exec.read_text()
 if 'genesis_note_exitcheck' not in exit_exec:
     old_exit='''    /* Finally, check if we need to exit to the main loop.  */
     if (unlikely(qatomic_read(&cpu->exit_request))'''
-    new_exit='''    /* Finally, check if we need to exit to the main loop.  */
+    new_exit='''    genesis_after_interrupt(cpu);
+    /* Finally, check if we need to exit to the main loop.  */
     genesis_note_exitcheck(cpu);
     if (unlikely(qatomic_read(&cpu->exit_request))'''
     if exit_exec.count(old_exit)!=1:
         raise SystemExit('Unexpected exit-request site')
     cpu_exec.write_text(exit_exec.replace(old_exit, new_exit, 1))
+exit_exec=cpu_exec.read_text()
+if 'genesis_after_interrupt' not in exit_exec:
+    old_after='    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    new_after='    genesis_after_interrupt(cpu);\n    /* Finally, check if we need to exit to the main loop.  */\n    genesis_note_exitcheck(cpu);'
+    if exit_exec.count(old_after)!=1:
+        raise SystemExit('Unexpected post-interrupt site')
+    cpu_exec.write_text(exit_exec.replace(old_after, new_after, 1))
+lookup_exec=cpu_exec.read_text()
+if 'genesis_note_lookup' not in lookup_exec:
+    old_lookup='''            if (check_for_breakpoints(cpu, pc, &cflags)) {
+                break;
+            }
+
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+    new_lookup='''            if (check_for_breakpoints(cpu, pc, &cflags)) {
+                break;
+            }
+
+            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
+            genesis_note_tb(cpu, tb == NULL);'''
+    if lookup_exec.count(old_lookup)!=1:
+        raise SystemExit('Unexpected TB lookup site')
+    cpu_exec.write_text(lookup_exec.replace(old_lookup, new_lookup, 1))
+lookup_exec=cpu_exec.read_text()
+if 'genesis_note_tb' not in lookup_exec:
+    old_tb='''            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);'''
+    new_tb='''            genesis_note_lookup(cpu);
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
+            genesis_note_tb(cpu, tb == NULL);'''
+    if lookup_exec.count(old_tb)!=1:
+        raise SystemExit('Unexpected TB result site')
+    cpu_exec.write_text(lookup_exec.replace(old_tb, new_tb, 1))
+lookup_exec=cpu_exec.read_text()
+if 'genesis_note_exception' not in lookup_exec:
+    old_ex='''static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+{
+    if (cpu->exception_index < 0) {'''
+    new_ex='''static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+{
+    genesis_note_exception(cpu);
+    if (cpu->exception_index < 0) {'''
+    if lookup_exec.count(old_ex)!=1:
+        raise SystemExit('Unexpected exception handler site')
+    cpu_exec.write_text(lookup_exec.replace(old_ex, new_ex, 1))
+    lookup_exec=cpu_exec.read_text()
+if 'genesis_note_gen' not in lookup_exec:
+    old_gen='''                tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
+                mmap_unlock();
+'''
+    new_gen='''                tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
+                mmap_unlock();
+                genesis_note_gen(cpu);
+'''
+    if lookup_exec.count(old_gen)!=1:
+        raise SystemExit('Unexpected TB generation site')
+    cpu_exec.write_text(lookup_exec.replace(old_gen, new_gen, 1))
 mt=mttcg.read_text()
+if 'genesis_cpu_active()) {\n        tcg_register_thread' not in mt and 'if (!genesis_cpu_active()) {\n        tcg_register_thread();' not in mt:
+    old_reg='    tcg_register_thread();\n'
+    new_reg='''    if (!genesis_cpu_active()) {
+        tcg_register_thread();
+    }
+'''
+    if mt.count(old_reg)!=1:
+        raise SystemExit('Unexpected TCG thread registration site')
+    mttcg.write_text(mt.replace(old_reg, new_reg, 1))
+    mt=mttcg.read_text()
 if 'if (!genesis_cpu_active())' not in mt:
     old_init='    init_wasm32();\n'
     if mt.count(old_init)!=1:
@@ -664,4 +812,61 @@ if 'genesis_note_serial_bind' not in serial_isa_src:
         raise SystemExit('Unexpected ISA serial bind site')
     serial_isa_src=serial_isa_src.replace(old_isa, new_isa, 1)
 serial_isa.write_text(serial_isa_src)
+mt=mttcg.read_text()
+if 'genesis_note_local_cpu' not in mt:
+    old_wait='''        qatomic_set_mb(&cpu->exit_request, 0);
+        qemu_wait_io_event(cpu);
+    } while (!cpu->unplug || cpu_can_run(cpu));'''
+    new_wait='''        qatomic_set_mb(&cpu->exit_request, 0);
+        qemu_wait_io_event(cpu);
+        genesis_note_local_cpu(cpu);
+    } while (!cpu->unplug || cpu_can_run(cpu));'''
+    if mt.count(old_wait)!=1:
+        raise SystemExit('Unexpected MTTCG wait site for local CPU samples')
+    mttcg.write_text(mt.replace(old_wait, new_wait, 1))
+ops=root/'accel/tcg/tcg-accel-ops.c'
+ops_src=ops.read_text()
+if 'genesis-fabric.h' not in ops_src:
+    ops_src=ops_src.replace('#include "qemu/osdep.h"\n',
+                            '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_wakeup' not in ops_src:
+    old_kick='''    if (!qemu_cpu_is_self(cpu)) {
+        qemu_cpu_kick(cpu);
+    } else {'''
+    new_kick='''    if (!qemu_cpu_is_self(cpu)) {
+        qemu_cpu_kick(cpu);
+        genesis_note_wakeup();
+    } else {'''
+    if ops_src.count(old_kick)!=1:
+        raise SystemExit('Unexpected vCPU wakeup site')
+    ops_src=ops_src.replace(old_kick, new_kick, 1)
+ops.write_text(ops_src)
+tbmaint=root/'accel/tcg/tb-maint.c'
+tb_src=tbmaint.read_text()
+if 'genesis-fabric.h' not in tb_src:
+    tb_src=tb_src.replace('#include "qemu/osdep.h"\n',
+                          '#include "qemu/osdep.h"\n#include "genesis-fabric.h"\n', 1)
+if 'genesis_note_flush' not in tb_src:
+    old_flush='''void tb_flush(CPUState *cpu)
+{
+    if (tcg_enabled()) {'''
+    new_flush='''void tb_flush(CPUState *cpu)
+{
+    genesis_note_flush();
+    if (tcg_enabled()) {'''
+    if tb_src.count(old_flush)!=1:
+        raise SystemExit('Unexpected tb_flush site')
+    tb_src=tb_src.replace(old_flush, new_flush, 1)
+if 'genesis_note_flush_done' not in tb_src:
+    old_done='''    did_flush = true;
+
+    CPU_FOREACH(cpu) {'''
+    new_done='''    did_flush = true;
+    genesis_note_flush_done();
+
+    CPU_FOREACH(cpu) {'''
+    if tb_src.count(old_done)!=1:
+        raise SystemExit('Unexpected tb flush completion site')
+    tb_src=tb_src.replace(old_done, new_done, 1)
+tbmaint.write_text(tb_src)
 print('Genesis RAM/CPU fabric hooks installed:', root)

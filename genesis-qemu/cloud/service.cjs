@@ -164,7 +164,11 @@ function runtime(source=provision(),{maxInstances=2,identityFile}={}){
   const used=()=>inventory().filter(vm=>vm&&vm.state!=='STOPPED').length;
   function admit(method,...args){
     // Both admission and the transition to BUILD are synchronous.
-    if(used()>=maxInstances)throw Object.assign(Error('Project instance quota reached'),{status:403});
+    // A full fleet is a slot conflict, not a new instance. Check that first so a
+    // duplicate start still returns 409 after the project quota is already used.
+    const snap=source.snapshot?.();
+    const blocked=method==='add'?snap&&snap.canAdd===false:snap&&snap.canStart===false;
+    if(!blocked&&used()>=maxInstances)throw Object.assign(Error('Project instance quota reached'),{status:403});
     return source[method](...args);
   }
   const manager={...source,create:(...args)=>admit('create',...args),

@@ -1,6 +1,8 @@
 name: Genesis QEMU ISO fabric acceptance
 on:
   push:
+    branches: [genesis-v146-build, cursor/machine-init-stall-ad97]
+  pull_request:
     branches: [genesis-v146-build]
     paths:
       - 'genesis-qemu/**'
@@ -79,6 +81,8 @@ jobs:
           node ../genesis-ram/test-physical.mjs
           node ../genesis-ram/test-mailbox.mjs
           node ../genesis-cpu/test-fabric.mjs
+          node devices/test-enroll.mjs
+          node devices/test-remote.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |

@@ -9,6 +9,7 @@ import {readLinuxProof,requireStorageBootProof,requireRepairHeartbeat} from './b
 const params=new URLSearchParams(location.search);
 const mode=params.get('providers'),writableMode=params.get('guest')==='linux-disk';
 const distributedMode=params.get('fabric')==='cpu-ram';
+const interactiveMode=params.get('interactive')==='1';
 const linuxMode=params.get('guest')==='linux'||writableMode||distributedMode;
 const fixtureBase=writableMode?'/fixtures-writable/':'/fixtures/';
 const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
@@ -18,7 +19,7 @@ const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,rea
 Object.assign(report,{guestMode:linuxMode?'linux':'bios',guestBootObserved:false,readBytes:0,readBytesAfterLoss:0,heartbeatBeforeRepair:null,heartbeatAtRepairCompletion:null,heartbeatAfterRepair:null});
 window.genesisBootReport=report;
 const status=document.querySelector('#status');
-function display(){status.textContent=JSON.stringify(report,null,2);}
+function display(){status.textContent=JSON.stringify(report,null,2);window.genesisRenderConsole?.(report);}
 function fail(error){report.errors.push(redact(error?.stack||error));report.stage='failed';display();}
 window.addEventListener('error',e=>fail(e.error||e.message));
 window.addEventListener('unhandledrejection',e=>fail(e.reason));
@@ -32,6 +33,7 @@ function diagnostics(){
   }catch{}
   if(mod){
     try{report.driverTrace=mod.FS.readFile('/genesis-driver.log',{encoding:'utf8'}).slice(-8192);}catch{}
+    try{report.abortLog=mod.FS.readFile('/genesis-abort.log',{encoding:'utf8'}).slice(-800);console.log('GENESIS_ABORT_LOG', report.abortLog);}catch{}
     try{report.fsEntries=mod.FS.readdir('/').slice(0,80);}catch{}
   }
 }
@@ -220,6 +222,7 @@ try {
     report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
     report.guestProof=proof.marker||'';
     report.serialTail=debug.slice(-4096);
+    try{report.localCpuTail=mod.FS.readFile('/genesis-local-cpu.log',{encoding:'utf8'}).slice(-4000);}catch{report.localCpuTail='';}
     return proof;
   };
   while(performance.now()<deadline && report.stage!=='failed'){
@@ -254,6 +257,105 @@ try {
       }
       if(!linuxMode||requireRepairHeartbeat(proof,report.heartbeatAtRepairCompletion)){
         if(linuxMode)report.heartbeatAfterRepair=proof.heartbeats;
+        if(distributedMode&&interactiveMode){
+          const fabricLog=(()=>{try{return mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'});}catch{return '';}})();
+          const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+          report.liveDiag=channel.readFabricCounters();
+          if(!fabricLog.includes('GENESIS_FABRIC ram-ready')||!fabricLog.includes('GENESIS_FABRIC cpu-ready')||
+             !channel.fabricCommand||!channel.fabricCtrl||
+             !(report.ramFills>0)||!(report.cpuEpoch>0)||!(report.cpuGrants>0)||
+             !(report.liveDiag&&report.liveDiag.providerTb0>0))
+            {display();await new Promise(r=>setTimeout(r,200));continue;}
+          channel.bindFabricCommand(channel.fabricCommand);
+          channel.bindFabricCtrl(channel.fabricCtrl);
+          report.booted=true;report.stage='running';report.guestRebooted=false;display();
+          const waitCommandClear=async command=>{
+            const until=performance.now()+8000;
+            while(performance.now()<until){
+              if(Atomics.load(command,0)===0)return;
+              await new Promise(r=>setTimeout(r,50));
+            }
+            throw Error('Genesis fabric command was not consumed');
+          };
+          window.genesisHardware={
+            async dropRamCache(){
+              if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
+              channel.bindFabricCommand(channel.fabricCommand);
+              Atomics.store(channel.fabricCommand,0,1);
+              await waitCommandClear(channel.fabricCommand);
+              await new Promise(r=>setTimeout(r,1500));
+              Atomics.store(channel.fabricCommand,0,2);
+              await waitCommandClear(channel.fabricCommand);
+              report.ramCacheDropped=true;display();
+            },
+            async disconnectRam(){
+              report.ramLost=await ramFabric.memory.lose([0,1]);
+              report.ramReplicasAfterLoss=ramFabric.memory.liveCount();
+              display();
+            },
+            async replaceRam(){
+              report.ramRepairedPages=await ramFabric.memory.repair([
+                ramFabric.peers[2],ramFabric.peers[3],ramFabric.peers[4],ramFabric.peers[5],ramFabric.peers[6]]);
+              report.ramReplicasAfterRepair=ramFabric.memory.liveCount();
+              display();
+            },
+            async disconnectCpu(){
+              const liveChannel=await import('/genesis-ram/qemu-mailbox.mjs');
+              if(!liveChannel.fabricCommand||!liveChannel.fabricCtrl)throw Error('Genesis fabric control channel missing');
+              liveChannel.bindFabricCommand(liveChannel.fabricCommand);
+              liveChannel.bindFabricCtrl(liveChannel.fabricCtrl);
+              const loss=cpuFabric.fabric.lose('cpu-peer-0');
+              report.cpuLost=loss.lost;report.cpuOwnerAfterLoss=loss.owner;report.cpuReplicasAfterLoss=loss.replicas;
+              Atomics.store(liveChannel.fabricCtrl,0,1);
+              Atomics.store(liveChannel.fabricCommand,1,1);
+              Atomics.store(liveChannel.fabricCommand,0,5);
+              const until=performance.now()+15000;
+              while(performance.now()<until){
+                const live=liveChannel.readFabricCounters();
+                report.liveDiag=live;
+                if(live&&live.runningOwner===1&&live.providerTb1>8)break;
+                await new Promise(r=>setTimeout(r,200));
+              }
+              if(!report.liveDiag||report.liveDiag.runningOwner!==1||!(report.liveDiag.providerTb1>8))
+                throw Error('Replacement CPU provider did not start: owner '+
+                  (liveChannel.fabricCommand?Atomics.load(liveChannel.fabricCommand,1):'none')+
+                  ' cmd '+(liveChannel.fabricCommand?Atomics.load(liveChannel.fabricCommand,0):'none')+
+                  ' running '+(report.liveDiag&&report.liveDiag.runningOwner)+
+                  ' tb1 '+(report.liveDiag&&report.liveDiag.providerTb1)+
+                  ' fabric '+((()=>{try{return mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'}).slice(-240);}catch{return '';}})()));
+              display();
+            },
+            async replaceCpu(){
+              cpuFabric.fabric.replace(cpuFabric.peers[3]);
+              report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
+              display();
+            },
+            async disconnectStorage(){
+              if(socketMode)throw Error('Interactive storage disconnect uses in-process providers');
+              nodes[0].up=false;nodes[1].up=false;
+              report.replicasAfterLoss=nodes.filter(node=>node.up).length;
+              display();
+            },
+            async repairStorage(){
+              if(socketMode)throw Error('Interactive storage repair uses in-process providers');
+              nodes[0].up=true;nodes[1].up=true;
+              report.replicasAfterRepair=(await repairBoot(nodes,hash)).ready;
+              display();
+            }
+          };
+          while(report.stage==='running'){
+            const liveProof=linuxProof(readGuest());
+            report.heartbeatCount=liveProof.heartbeats;
+            report.liveDiag=channel.readFabricCounters();
+            report.serialTail=readGuest().slice(-4096);
+            try{report.fabricLog=(mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'})||'').slice(-800);}catch{}
+            if(channel.fabricCommand)channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
+            display();
+            await new Promise(r=>setTimeout(r,500));
+          }
+          break;
+        }
         if(distributedMode){
           const fabricLog=(()=>{try{return mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'});}catch{return '';}})();
           report.fabricLog=fabricLog.slice(-4096);
@@ -268,7 +370,7 @@ try {
             report.heartbeatAtSoak=proof.heartbeats;
             report.stage='linux-soak';display();
           }
-          if(performance.now()-report.soakStarted<120000 || proof.heartbeats<report.heartbeatAtSoak+10){
+          if(performance.now()-report.soakStarted<(params.get('soakMs')?Number(params.get('soakMs')):120000) || proof.heartbeats<report.heartbeatAtSoak+10){
             display();
             console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'linux-soak',elapsedMs:Math.round(performance.now()-report.soakStarted),heartbeats:proof.heartbeats,cpuEpoch:report.cpuEpoch||0}));
             await new Promise(r=>setTimeout(r,500));
@@ -331,15 +433,16 @@ try {
             report.recoveryMode='cpu-owner-transfer';
             report.cpuRestoreSkipped=true;
             Atomics.store(channel.fabricCtrl,0,1);
+            Atomics.store(channel.fabricCommand,1,1);
             Atomics.store(channel.fabricCommand,0,5);
             display();
             continue;
           }
           {const channel=await import('/genesis-ram/qemu-mailbox.mjs');const live=channel.readFabricCounters();report.liveDiag=live;
-            if(!report.providerTbAtLoss&&live&&live.execProvider===1)report.providerTbAtLoss=live.providerTb0;
+            if(report.providerTbAtLoss==null&&live&&live.runningOwner===1)report.providerTbAtLoss=live.providerTb0;
             const replacementTb=live?live.providerTb1:0;
             if((report.cpuGrants||0)<=(report.cpuGrantsAtLoss||0)||proof.heartbeats<report.heartbeatAtCpuLoss+2||
-               !live||live.execProvider!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
+               !live||live.runningOwner!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
               {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'cpu-provider-exec',grants:report.cpuGrants||0,live,heartbeats:proof.heartbeats}));await new Promise(r=>setTimeout(r,200));continue;}
             report.providerTbAfterLoss=replacementTb;}
           cpuFabric.fabric.replace(cpuFabric.peers[3]);
@@ -373,7 +476,8 @@ try {
       report.lastProgress=performance.now();
       {const channel=await import('/genesis-ram/qemu-mailbox.mjs');report.liveDiag=channel.readFabricCounters();report.fabricCtrlReady=!!channel.fabricCtrl;report.fabricCmdReady=!!channel.fabricCommand;}
       try{report.fabricLog=(mod.FS.readFile('/genesis-fabric.log',{encoding:'utf8'})||'').slice(-500);}catch{}
-      console.log('GENESIS_BOOT_PROGRESS',JSON.stringify({stage:report.stage,ready:proof?.ready||false,heartbeats:report.heartbeatCount||0,replicasAfterLoss:report.replicasAfterLoss,ramFills:report.ramFills||0,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,cpuGrants:report.cpuGrants||0,reads:report.reads,debugBytes:(()=>{try{return mod.FS.readFile('/genesis-debug.log').length;}catch{return -1;}})(),mirrorBytes:(()=>{try{return mod.FS.readFile('/genesis-serial-mirror.log').length;}catch{return -1;}})(),mirrorTail:(()=>{try{return mod.FS.readFile('/genesis-serial-mirror.log',{encoding:'utf8'}).slice(-40);}catch{return '';}})(),ctrl:report.fabricCtrlReady,cmd:report.fabricCmdReady,diag:report.liveDiag,fabric:(report.fabricLog||'').slice(-240),serial:(report.serialTail||'').slice(-180)}));
+      try{report.abortLog=(mod.FS.readFile('/genesis-abort.log',{encoding:'utf8'})||'').slice(-400);}catch{report.abortLog='';}
+      console.log('GENESIS_BOOT_PROGRESS',JSON.stringify({stage:report.stage,ready:proof?.ready||false,heartbeats:report.heartbeatCount||0,replicasAfterLoss:report.replicasAfterLoss,ramFills:report.ramFills||0,providerFills:report.ramProviderFills||0,commits:report.ramCommits||0,cpuEpoch:report.cpuEpoch||0,cpuGrants:report.cpuGrants||0,reads:report.reads,debugBytes:(()=>{try{return mod.FS.readFile('/genesis-debug.log').length;}catch{return -1;}})(),mirrorBytes:(()=>{try{return mod.FS.readFile('/genesis-serial-mirror.log').length;}catch{return -1;}})(),mirrorTail:(()=>{try{return mod.FS.readFile('/genesis-serial-mirror.log',{encoding:'utf8'}).slice(-40);}catch{return '';}})(),ctrl:report.fabricCtrlReady,cmd:report.fabricCmdReady,diag:report.liveDiag,abortLog:report.abortLog||'',fabric:(report.fabricLog||'').slice(-240),serial:(report.serialTail||'').slice(-180)}));
     }
     await new Promise(resolve=>setTimeout(resolve,200));
   }

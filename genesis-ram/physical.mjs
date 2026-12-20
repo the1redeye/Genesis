@@ -57,7 +57,7 @@ export function createPhysicalMemory(initial, pageCount) {
     if (!entry) return null;
     const results = await Promise.allSettled(peers.map(async (p, index) => {
       must(p.live(), 'RAM provider offline');
-      return {index, data: p.take(n)};
+      return {index, data: await p.take(n)};
     }));
     const valid = results.filter(x => x.status === 'fulfilled').map(x => x.value);
     must(valid.length >= 3, 'Insufficient verified memory shards');
@@ -71,8 +71,8 @@ export function createPhysicalMemory(initial, pageCount) {
     const digest = await sha256(bytes);
     for (let i = 0; i < 5; i++) {
       must(peers[i].live(), 'RAM provider offline');
-      peers[i].hold(n, shards[i]);
-      must(peers[i].take(n).every((b, j) => b === shards[i][j]), 'RAM shard readback mismatch');
+      await peers[i].hold(n, shards[i]);
+      must((await peers[i].take(n)).every((b, j) => b === shards[i][j]), 'RAM shard readback mismatch');
     }
     const version = (table.get(n)?.version || 0) + 1;
     table.set(n, {version, digest});
@@ -155,7 +155,7 @@ export function createPhysicalMemory(initial, pageCount) {
           const got = await collect(n);
           must(got, 'Committed page disappeared');
           const shards = encode(got.page);
-          for (let i = 0; i < 5; i++) next[i].hold(n, shards[i]);
+          for (let i = 0; i < 5; i++) await next[i].hold(n, shards[i]);
         }
         peers = next;
         stats.repairs++;

@@ -13,14 +13,25 @@ bool genesis_cpu_active(void);
 void genesis_ram_register(RAMBlock *block);
 void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len);
 void genesis_ram_ensure_ptr(void *host, hwaddr len);
+void genesis_ram_note_write(ram_addr_t addr, hwaddr len);
 void genesis_fabric_poll(CPUState *cpu);
 void genesis_cpu_before_tb(CPUState *cpu);
 void genesis_cpu_after_tb(CPUState *cpu);
+bool genesis_cpu_transfer_pending(void);
 void genesis_note_interrupt(CPUState *cpu);
+void genesis_after_interrupt(CPUState *cpu);
+void genesis_note_lookup(CPUState *cpu);
+void genesis_note_tb(CPUState *cpu, int missing);
+void genesis_note_gen(CPUState *cpu);
+void genesis_note_exception(CPUState *cpu);
+void genesis_note_flush(void);
+void genesis_note_flush_done(void);
 void genesis_note_exitcheck(CPUState *cpu);
 int genesis_provider_cpus_exec(CPUState *cpu);
 void genesis_provider_exec_atomic(CPUState *cpu);
 void genesis_cpu_supervise(CPUState *cpu);
+void genesis_note_wakeup(void);
+void genesis_note_local_cpu(CPUState *cpu);
 void genesis_note_serial(void);
 void genesis_note_serial_rc(int rc);
 void genesis_note_serial_chr(int connected);
@@ -41,14 +52,26 @@ static inline void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr
 { (void)block; (void)offset; (void)len; }
 static inline void genesis_ram_ensure_ptr(void *host, hwaddr len)
 { (void)host; (void)len; }
+static inline void genesis_ram_note_write(ram_addr_t addr, hwaddr len)
+{ (void)addr; (void)len; }
 static inline void genesis_fabric_poll(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_before_tb(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_after_tb(CPUState *cpu) { (void)cpu; }
+static inline bool genesis_cpu_transfer_pending(void) { return false; }
 static inline void genesis_note_interrupt(CPUState *cpu) { (void)cpu; }
+static inline void genesis_after_interrupt(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_lookup(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_tb(CPUState *cpu, int missing) { (void)cpu; (void)missing; }
+static inline void genesis_note_gen(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_exception(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_flush(void) {}
+static inline void genesis_note_flush_done(void) {}
 static inline void genesis_note_exitcheck(CPUState *cpu) { (void)cpu; }
 static inline int genesis_provider_cpus_exec(CPUState *cpu) { (void)cpu; return 0; }
 static inline void genesis_provider_exec_atomic(CPUState *cpu) { (void)cpu; }
 static inline void genesis_cpu_supervise(CPUState *cpu) { (void)cpu; }
+static inline void genesis_note_wakeup(void) {}
+static inline void genesis_note_local_cpu(CPUState *cpu) { (void)cpu; }
 static inline void genesis_note_serial(void) {}
 static inline void genesis_note_serial_rc(int rc) { (void)rc; }
 static inline void genesis_note_serial_chr(int connected) { (void)connected; }

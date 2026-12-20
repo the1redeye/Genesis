@@ -23,11 +23,21 @@ export function bindFabricCommand(command) {
   }
 }
 
+export function bindFabricCtrl(ctrl) {
+  fabricCtrl = ctrl;
+  for (const worker of fabricWorkers) {
+    try {
+      worker.postMessage({cmd:'genesis-fabric-ctrl-set', buffer:ctrl.buffer});
+      fabricDiag.posts++;
+    } catch {}
+  }
+}
+
 export function readFabricCounters() {
   if (!fabricCounters) return null;
   const n = fabricCounters.length;
   const out = {};
-  const names = ['magic','owner','leaseHeld','grants','releases','ramFillOutstanding','ramWritebackOutstanding','ramReq','ramResp','cpuReq','cpuResp','atomicsWait','atomicsNotify','waitThread','lockOwner','lockWaiter','circular','tb','epoch','irq','timer','dirty','resident','execProvider','providerTb0','providerTb1','providerTb2','providerTb3','providerBeat0','providerBeat1','providerBeat2','providerBeat3','execRet','irqMask','exitReq','exceptionIndex','beforeTb','eip','serialWrites'];
+  const names = ['magic','owner','leaseHeld','grants','releases','ramFillOutstanding','ramWritebackOutstanding','ramReq','ramResp','cpuReq','cpuResp','atomicsWait','atomicsNotify','waitThread','lockOwner','lockWaiter','circular','tb','epoch','irq','timer','dirty','resident','execProvider','providerTb0','providerTb1','providerTb2','providerTb3','providerBeat0','providerBeat1','providerBeat2','providerBeat3','execRet','irqMask','exitReq','halted','beforeTb','eip','serialWrites','haltedLive','irqRequest','virtualClock','hostClock','phase','apicInitial','apicExpiry','timerPending','machineReady','cpuThread','liveEip','canRun','runningOwner','wakeups','supervisor','isSelf','poll','hardSeen','eflags','pollSelf','tpr','irrWord','isrWord','ppr','apicOn','timerHandler','exitCheck','cleared','exceptionIndex','lookup','tbMiss','tbHit','tbGen','exceptionCount','lastException','cr2','tbFlush','tbFlushDone'];
   for (let i = 0; i < n && i < names.length; i++) out[names[i]] = Atomics.load(fabricCounters, i);
   return out;
 }
@@ -38,18 +48,24 @@ export function attachGenesisRamToWorker(worker) {
   if (fabricCommand) {
     try { worker.postMessage({cmd:'genesis-fabric-cmd-set', buffer:fabricCommand.buffer}); fabricDiag.posts++; } catch {}
   }
+  if (fabricCtrl) {
+    try { worker.postMessage({cmd:'genesis-fabric-ctrl-set', buffer:fabricCtrl.buffer}); fabricDiag.posts++; } catch {}
+  }
   worker.addEventListener('message', event => {
     const m = event.data;
     if (m?.cmd === 'genesis-fabric-cmd-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
       fabricDiag.ready++;
-      fabricCommand = new Int32Array(m.buffer);
+      // Each provider may publish its own buffer. Keep the first one and
+      // rebroadcast it so every provider polls the buffer the console writes.
+      if (!fabricCommand) fabricCommand = new Int32Array(m.buffer);
       bindFabricCommand(fabricCommand);
       return;
     }
     if (m?.cmd === 'genesis-fabric-ctrl-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
-      fabricCtrl = new Int32Array(m.buffer);
+      if (!fabricCtrl) bindFabricCtrl(new Int32Array(m.buffer));
+      else bindFabricCtrl(fabricCtrl);
       return;
     }
     if (m?.cmd === 'genesis-fabric-diag-v147' && m.buffer instanceof SharedArrayBuffer) {

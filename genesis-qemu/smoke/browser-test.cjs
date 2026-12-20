@@ -107,6 +107,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    if(distributedMode)query.set('fabric','cpu-ram');
+   if(process.env.GENESIS_SOAK_MS)query.set('soakMs', process.env.GENESIS_SOAK_MS);
    if(stopping)return;
    if(paired)query.set('pair','1');
    let hardware;
@@ -229,7 +230,7 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(report.cpuRestoreSkipped,true);
      assert.ok((report.cpuGrants||0)>(report.cpuGrantsAtLoss||0));
      assert.equal(report.cpuOwnerAfterLoss,'cpu-peer-1');
-     assert.equal(report.liveDiag.execProvider,1);
+     assert.equal(report.liveDiag.runningOwner,1);
      assert.ok(report.liveDiag.providerTb1>0);
      assert.equal(report.liveDiag.providerTb0,report.providerTbAtLoss);
      assert.ok(report.providerTbAfterLoss>8);

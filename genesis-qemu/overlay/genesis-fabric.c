@@ -23,8 +23,13 @@
 #include "chardev/char.h"
 #include "qemu/thread.h"
 #include "qemu/rcu.h"
+#include "qemu/timer.h"
+#include "qemu/notify.h"
 #include "sysemu/tcg.h"
 #include "tcg/wasm32.h"
+#include "tcg/tcg.h"
+#include "hw/i386/apic_internal.h"
+#include "target/i386/cpu.h"
 int tcg_cpus_exec(CPUState *cpu);
 #include "exec/exec-all.h"
 #include <emscripten.h>
@@ -61,7 +66,13 @@ enum {
     GD_PROVIDER_TB0, GD_PROVIDER_BEAT0 = GD_PROVIDER_TB0 + 4,
     GD_EXEC_RET = GD_PROVIDER_BEAT0 + 4, GD_IRQMASK, GD_EXITREQ, GD_HALTED,
     GD_BEFORE, GD_EIP, GD_SERIAL,
-    GD_WORDS = GD_SERIAL + 1
+    GD_HALTED_LIVE, GD_IRQREQ, GD_VCLK, GD_HCLK, GD_PHASE,
+    GD_APIC_INIT, GD_APIC_EXPIRY, GD_TIMER_PENDING, GD_MACHINE_READY,
+    GD_CPU_THREAD, GD_LIVE_EIP, GD_CAN_RUN, GD_RUNNING_OWNER, GD_WAKEUPS,
+    GD_SUPERVISOR, GD_ISSELF, GD_POLL, GD_HARDSEEN, GD_EFLAGS,
+    GD_POLLSELF, GD_TPR, GD_IRR, GD_ISR, GD_PPR, GD_APIC_ON,
+    GD_TIMER_HANDLER,     GD_EXITCHECK, GD_CLEARED, GD_EXCP,     GD_LOOKUP, GD_TBMISS, GD_TBHIT,     GD_GEN,     GD_EXCPCOUNT, GD_LASTEXCP, GD_CR2,     GD_FLUSH, GD_FLUSHDONE,
+    GD_WORDS = GD_FLUSHDONE + 1
 };
 static uint32_t genesis_diag[GD_WORDS];
 static int genesis_owner_index;
@@ -76,6 +87,22 @@ static QemuCond genesis_exec_cond;
 static bool genesis_exec_sync_ready;
 static QemuThread genesis_provider_threads[GENESIS_CPU_PROVIDERS];
 static bool genesis_providers_started;
+static Notifier genesis_machine_init_done;
+static bool genesis_machine_notifier_added;
+static volatile int genesis_machine_ready;
+static CPUState *genesis_sample_cpu;
+static uint32_t genesis_phase;
+static uint32_t genesis_wakeups;
+static uint32_t genesis_supervisor_beats;
+static TCGContext *genesis_shared_tcg;
+static bool genesis_tcg_registered;
+static int genesis_tcg_owner = -1;
+static int genesis_running_owner = -1;
+static int genesis_owner_request;
+static void genesis_on_machine_init_done(Notifier *notifier, void *data);
+static uint32_t genesis_bitmap_count(uint8_t *map);
+static void genesis_reprotect_ram(void);
+static void genesis_reprotect_page(uint32_t page);
 static CPUState *genesis_exec_cpu;
 static int genesis_exec_kind;
 static int genesis_exec_result;
@@ -108,6 +135,9 @@ EM_JS(void, genesis_listen_cmd, (void), {
         if (m && m.cmd === 'genesis-fabric-cmd-set' && m.buffer instanceof SharedArrayBuffer) {
             globalThis.genesisCmd = new Int32Array(m.buffer);
         }
+        if (m && m.cmd === 'genesis-fabric-ctrl-set' && m.buffer instanceof SharedArrayBuffer) {
+            globalThis.genesisCtrl = new Int32Array(m.buffer);
+        }
     });
 });
 
@@ -121,6 +151,8 @@ EM_JS(void, genesis_publish_ctrl, (void), {
 });
 
 EM_JS(int, genesis_cmd_owner, (void), {
+    const cmd = globalThis.genesisCmd;
+    if (cmd) return Atomics.load(cmd, 1) | 0;
     const ctrl = globalThis.genesisCtrl;
     if (!ctrl) return 0;
     return Atomics.load(ctrl, 0) | 0;
@@ -350,6 +382,11 @@ void genesis_fabric_load(void)
         genesis_slice_left = 0;
         genesis_log("cpu-ready", 0, 0);
     }
+    if (genesis_cpu_on && !genesis_machine_notifier_added) {
+        genesis_machine_init_done.notify = genesis_on_machine_init_done;
+        genesis_machine_notifier_added = true;
+        qemu_add_machine_init_done_notifier(&genesis_machine_init_done);
+    }
     genesis_log_serial_label("after-load");
 }
 
@@ -383,6 +420,7 @@ void genesis_ram_register(RAMBlock *block)
     genesis_log_serial_label("after-ram-zero");
     memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
     memset(genesis_dirty, 0, (genesis_page_count + 7) / 8);
+    genesis_reprotect_ram();
     genesis_log_serial_label("after-bitmap-zero");
     genesis_log("ram-register", block->used_length, 0);
     genesis_log_serial_label("after-ram-log");
@@ -432,6 +470,7 @@ static void genesis_fill_page(uint32_t page)
         count++;
     }
     uint8_t *dst = genesis_ram_block->host + (ram_addr_t)page * GENESIS_PAGE;
+    genesis_phase = 4;
     genesis_ram_req++;
     genesis_waits++;
     genesis_diag[GD_RAM_FILL_OUT] = 1;
@@ -442,9 +481,7 @@ static void genesis_fill_page(uint32_t page)
     }
     for (uint32_t i = 0; i < count; i++) {
         genesis_set(genesis_resident, page + i);
-        /* Prefetched neighbors can be modified through an already
-         * installed TLB entry, so treat every filled page as dirty. */
-        genesis_set(genesis_dirty, page + i);
+        genesis_reprotect_page(page + i);
     }
     genesis_fills += count;
     genesis_ram_resp++;
@@ -510,15 +547,35 @@ void genesis_ram_ensure(RAMBlock *block, ram_addr_t offset, hwaddr len)
         }
         cur = ((ram_addr_t)page + 1) * GENESIS_PAGE;
     }
-    /* Conservatively treat ensured pages as dirty so write-back cannot
-     * miss stores performed through the TCG TLB fast path. */
-    genesis_mark_dirty_range(offset, len);
     if (first_ensure) {
         genesis_log_serial_label("first-ensure-done");
     }
     if ((genesis_fills & 1023) == 0) {
         genesis_log("ram-progress", genesis_fills, genesis_commits);
     }
+}
+
+void genesis_ram_note_write(ram_addr_t addr, hwaddr len)
+{
+    ram_addr_t base, end;
+
+    genesis_fabric_load();
+    if (!genesis_ram_on || !genesis_ram_block || !len) {
+        return;
+    }
+    base = genesis_ram_block->offset;
+    end = base + genesis_ram_block->used_length;
+    if (addr >= end || addr + len <= base) {
+        return;
+    }
+    if (addr < base) {
+        len -= base - addr;
+        addr = base;
+    }
+    if (addr + len > end) {
+        len = end - addr;
+    }
+    genesis_mark_dirty_range(addr - base, len);
 }
 
 void genesis_ram_ensure_ptr(void *host, hwaddr len)
@@ -534,13 +591,54 @@ void genesis_ram_ensure_ptr(void *host, hwaddr len)
     genesis_ram_ensure(genesis_ram_block, p - genesis_ram_block->host, len ? len : 1);
 }
 
+static void genesis_reprotect_page(uint32_t page)
+{
+    CPUState *cpu;
+    ram_addr_t start;
+
+    if (!genesis_ram_block || !genesis_ram_block->host || page >= genesis_page_count) {
+        return;
+    }
+    start = genesis_ram_block->offset + (ram_addr_t)page * GENESIS_PAGE;
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_CODE);
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_VGA);
+    cpu_physical_memory_test_and_clear_dirty(start, GENESIS_PAGE, DIRTY_MEMORY_MIGRATION);
+    CPU_FOREACH(cpu) {
+        tlb_reset_dirty(cpu, (ram_addr_t)(uintptr_t)(genesis_ram_block->host +
+                        (ram_addr_t)page * GENESIS_PAGE), GENESIS_PAGE);
+    }
+}
+
+static void genesis_reprotect_ram(void)
+{
+    CPUState *cpu;
+    ram_addr_t start, length;
+
+    if (!genesis_ram_block || !genesis_ram_block->host) {
+        return;
+    }
+    start = genesis_ram_block->offset;
+    length = genesis_ram_block->used_length;
+    /* Clear QEMU dirty bits so the next guest store takes the notdirty
+     * path, including stores that previously used a writable TLB entry. */
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_CODE);
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_VGA);
+    cpu_physical_memory_test_and_clear_dirty(start, length, DIRTY_MEMORY_MIGRATION);
+    CPU_FOREACH(cpu) {
+        tlb_reset_dirty(cpu, (ram_addr_t)(uintptr_t)genesis_ram_block->host, length);
+    }
+}
+
 static void genesis_writeback_all(void)
 {
     if (!genesis_ram_on || !genesis_ram_block) {
         return;
     }
+    genesis_log("ram-dirty", genesis_bitmap_count(genesis_dirty),
+                genesis_bitmap_count(genesis_resident));
     for (uint32_t page = 0; page < genesis_page_count; ) {
-        if (!genesis_bit(genesis_resident, page) || !genesis_bit(genesis_dirty, page)) {
+        if (!genesis_bit(genesis_resident, page) ||
+            !genesis_bit(genesis_dirty, page)) {
             page++;
             continue;
         }
@@ -553,13 +651,31 @@ static void genesis_writeback_all(void)
         genesis_writeback_range(page, count);
         page += count;
     }
+    genesis_reprotect_ram();
     genesis_log("ram-writeback", genesis_commits, genesis_fills);
+}
+
+static void genesis_abort_log(const char *why, uint32_t page)
+{
+    FILE *log = fopen("/genesis-abort.log", "a");
+    if (log) {
+        fprintf(log, "%s page %u eip %u halted %d fills %lu commits %lu resident %u dirty %u owner %d\n",
+                why, page,
+                genesis_sample_cpu ? (unsigned)cpu_env(genesis_sample_cpu)->eip : 0,
+                genesis_sample_cpu ? genesis_sample_cpu->halted : -1,
+                (unsigned long)genesis_fills, (unsigned long)genesis_commits,
+                genesis_bitmap_count(genesis_resident),
+                genesis_bitmap_count(genesis_dirty),
+                genesis_running_owner);
+        fclose(log);
+    }
 }
 
 static void genesis_drop_cache(CPUState *cpu)
 {
     CPUState *it;
     bool unlock = !qemu_mutex_iothread_locked();
+    genesis_abort_log("drop-start", 0);
     if (unlock) {
         qemu_mutex_lock_iothread();
     }
@@ -576,10 +692,17 @@ static void genesis_drop_cache(CPUState *cpu)
             memcpy(saved, src, GENESIS_PAGE);
             if (genesis_ram_io_js(genesis_ram_token, 0, (int)page, 1, src, GENESIS_TIMEOUT_MS) != 0 ||
                 memcmp(saved, src, GENESIS_PAGE) != 0) {
+                unsigned off = 0;
+                while (off < GENESIS_PAGE && saved[off] == src[off]) {
+                    off++;
+                }
+                genesis_abort_log("ram-verify-failed", page);
+                genesis_abort_log("ram-verify-offset", off);
                 error_report("Genesis RAM verify failed for page %u", page);
                 abort();
             }
         }
+        genesis_abort_log("ram-verify-ok", 0);
         memset(genesis_ram_block->host, 0, genesis_ram_block->used_length);
     }
     memset(genesis_resident, 0, (genesis_page_count + 7) / 8);
@@ -587,6 +710,7 @@ static void genesis_drop_cache(CPUState *cpu)
     CPU_FOREACH(it) {
         tlb_flush(it);
     }
+    genesis_abort_log("ram-tlb-flush", 0);
     genesis_lock_owner = -1;
     if (unlock) {
         qemu_mutex_unlock_iothread();
@@ -595,6 +719,7 @@ static void genesis_drop_cache(CPUState *cpu)
      * reach a safe point. TLB flush is sufficient here: later RAM fills
      * repopulate the cache before the next data access. */
     genesis_log("ram-drop", genesis_fills, genesis_commits);
+    genesis_abort_log("drop-done", 0);
 }
 
 static uint32_t genesis_pack(CPUState *cpu, uint8_t *out)
@@ -698,8 +823,65 @@ static uint32_t genesis_bitmap_count(uint8_t *map)
     return n;
 }
 
+static void genesis_on_machine_init_done(Notifier *notifier, void *data)
+{
+    (void)notifier;
+    (void)data;
+    genesis_machine_ready = 1;
+    genesis_log("machine-init-done", 1, 0);
+    genesis_note_serial_where("machine-init-done");
+}
+
+static void genesis_sample_cpu_state(void)
+{
+    CPUState *cpu = genesis_sample_cpu;
+    genesis_diag[GD_MACHINE_READY] = (uint32_t)genesis_machine_ready;
+    genesis_diag[GD_PHASE] = genesis_phase;
+    genesis_diag[GD_WAKEUPS] = genesis_wakeups;
+    genesis_diag[GD_RUNNING_OWNER] = (uint32_t)qatomic_read(&genesis_running_owner);
+    genesis_diag[GD_VCLK] = (uint32_t)qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    genesis_diag[GD_HCLK] = (uint32_t)qemu_clock_get_ns(QEMU_CLOCK_HOST);
+    if (!cpu) {
+        return;
+    }
+    genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
+    genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
+    genesis_diag[GD_IRQREQ] = (uint32_t)cpu->interrupt_request;
+    genesis_diag[GD_EFLAGS] = (uint32_t)cpu_env(cpu)->eflags;
+    genesis_diag[GD_EXCP] = (uint32_t)cpu->exception_index;
+    genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
+    genesis_diag[GD_CAN_RUN] = cpu_can_run(cpu) ? 1 : 0;
+    genesis_diag[GD_CPU_THREAD] = (uint32_t)cpu->thread_id;
+    genesis_diag[GD_LIVE_EIP] = (uint32_t)cpu_env(cpu)->eip;
+    if (cpu_env(cpu)) {
+        X86CPU *x86 = X86_CPU(cpu);
+        if (x86->apic_state) {
+            APICCommonState *apic = APIC_COMMON(x86->apic_state);
+            genesis_diag[GD_APIC_INIT] = apic->initial_count;
+            genesis_diag[GD_APIC_EXPIRY] = (uint32_t)apic->timer_expiry;
+            genesis_diag[GD_TIMER_PENDING] = (apic->timer && timer_pending(apic->timer)) ? 1 : 0;
+            genesis_diag[GD_TPR] = apic->tpr;
+            genesis_diag[GD_APIC_ON] = (apic->spurious_vec & APIC_SV_ENABLE) ? 1 : 0;
+            {
+                int irr = -1, isr = -1;
+                for (int i = 255; i >= 0; i--) {
+                    if (irr < 0 && (apic->irr[i >> 5] & (1u << (i & 31)))) {
+                        irr = i;
+                    }
+                    if (isr < 0 && (apic->isr[i >> 5] & (1u << (i & 31)))) {
+                        isr = i;
+                    }
+                }
+                genesis_diag[GD_IRR] = (uint32_t)irr;
+                genesis_diag[GD_ISR] = (uint32_t)isr;
+            }
+        }
+    }
+}
+
 static void genesis_diag_refresh(void)
 {
+    genesis_sample_cpu_state();
     genesis_diag[GD_MAGIC] = 0x47444941; /* GDIA */
     genesis_diag[GD_OWNER] = (uint32_t)genesis_owner_index;
     genesis_diag[GD_LEASE_HELD] = genesis_slice_left ? 1 : 0;
@@ -725,6 +907,7 @@ static void genesis_diag_refresh(void)
 
 static void genesis_cpu_io(int op, uint8_t *data, int length)
 {
+    genesis_phase = 5;
     genesis_cpu_req++;
     genesis_waits++;
     genesis_diag[GD_WAIT_THREAD] = genesis_thread_id();
@@ -833,13 +1016,107 @@ void genesis_note_serial_rc(int rc)
     }
 }
 
+void genesis_after_interrupt(CPUState *cpu)
+{
+    X86CPU *x86;
+    APICCommonState *apic;
+    int isr = -1;
+    if (!cpu || !genesis_cpu_on || !qemu_cpu_is_self(cpu)) {
+        return;
+    }
+    /* A pending provider transfer must leave the vCPU loop. Clearing the
+     * exit request here would keep the old provider inside translation
+     * while the replacement waits for exclusive TCG ownership. */
+    if (genesis_transfer_pending) {
+        return;
+    }
+    /* A poll kick sets exit_request. If the local timer is already in
+     * service, returning to the main loop before the handler runs lets the
+     * next poll arrive first and the handler never reaches EOI. */
+    if (cpu->interrupt_request & (CPU_INTERRUPT_HARD | CPU_INTERRUPT_HALT)) {
+        return;
+    }
+    x86 = X86_CPU(cpu);
+    if (!x86->apic_state) {
+        return;
+    }
+    apic = APIC_COMMON(x86->apic_state);
+    for (int i = 255; i >= 0; i--) {
+        if (apic->isr[i >> 5] & (1u << (i & 31))) {
+            isr = i;
+            break;
+        }
+    }
+    if (isr >= 0) {
+        qatomic_set(&cpu->exit_request, 0);
+        genesis_diag[GD_CLEARED]++;
+    }
+}
+
+void genesis_note_lookup(CPUState *cpu)
+{
+    if (!cpu || !genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_LOOKUP]++;
+    genesis_diag[GD_LIVE_EIP] = (uint32_t)cpu_env(cpu)->eip;
+}
+
+void genesis_note_tb(CPUState *cpu, int missing)
+{
+    if (!cpu || !genesis_cpu_on) {
+        return;
+    }
+    if (missing) {
+        genesis_diag[GD_TBMISS]++;
+    } else {
+        genesis_diag[GD_TBHIT]++;
+    }
+}
+
+void genesis_note_gen(CPUState *cpu)
+{
+    if (!cpu || !genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_GEN]++;
+}
+
+void genesis_note_exception(CPUState *cpu)
+{
+    if (!cpu || !genesis_cpu_on || cpu->exception_index < 0) {
+        return;
+    }
+    genesis_diag[GD_EXCPCOUNT]++;
+    genesis_diag[GD_LASTEXCP] = (uint32_t)cpu->exception_index;
+    genesis_diag[GD_CR2] = (uint32_t)cpu_env(cpu)->cr[2];
+}
+
+void genesis_note_flush(void)
+{
+    if (!genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_FLUSH]++;
+}
+
+void genesis_note_flush_done(void)
+{
+    if (!genesis_cpu_on) {
+        return;
+    }
+    genesis_diag[GD_FLUSHDONE]++;
+}
+
 void genesis_note_exitcheck(CPUState *cpu)
 {
     if (!cpu || !genesis_cpu_on) {
         return;
     }
     genesis_diag[GD_EXITREQ] = (uint32_t)qatomic_read(&cpu->exit_request);
-    genesis_diag[GD_HALTED] = (uint32_t)cpu->exception_index;
+    genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
+    genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
+    genesis_diag[GD_EXITCHECK]++;
 }
 
 void genesis_note_interrupt(CPUState *cpu)
@@ -847,9 +1124,37 @@ void genesis_note_interrupt(CPUState *cpu)
     if (!cpu || !genesis_cpu_on) {
         return;
     }
+    genesis_phase = 6;
+    genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
+    genesis_diag[GD_POLLSELF] = genesis_diag[GD_ISSELF];
+    {
+        CPUX86State *env = cpu_env(cpu);
+        uint8_t gate[16];
+        uint64_t entry = env->idt.base + 0xec * 16;
+        bool unlock = !qemu_mutex_iothread_locked();
+        if (unlock) {
+            qemu_mutex_lock_iothread();
+        }
+        if (cpu_memory_rw_debug(cpu, entry, gate, sizeof(gate), 0) == 0) {
+            uint32_t handler = (uint32_t)gate[0] | ((uint32_t)gate[1] << 8) |
+                               ((uint32_t)gate[6] << 16) | ((uint32_t)gate[7] << 24);
+            genesis_diag[GD_TIMER_HANDLER] = handler;
+        }
+        if (unlock) {
+            qemu_mutex_unlock_iothread();
+        }
+    }
+    if (cpu->interrupt_request & CPU_INTERRUPT_POLL) {
+        genesis_diag[GD_POLL]++;
+    }
+    if (cpu->interrupt_request & CPU_INTERRUPT_HARD) {
+        genesis_diag[GD_HARDSEEN]++;
+    }
     genesis_diag[GD_IRQMASK] = (uint32_t)cpu->interrupt_request;
+    genesis_diag[GD_IRQREQ] = (uint32_t)cpu->interrupt_request;
     genesis_diag[GD_EXITREQ] = (uint32_t)cpu->exit_request;
     genesis_diag[GD_HALTED] = (uint32_t)cpu->halted;
+    genesis_diag[GD_HALTED_LIVE] = (uint32_t)cpu->halted;
     if (cpu->interrupt_request) {
         genesis_diag[GD_IRQ]++;
         /* Guest timer interrupts arrive as maskable hardware IRQs. */
@@ -874,12 +1179,25 @@ void genesis_fabric_poll(CPUState *cpu)
     } else if (cmd == 4 && cpu) {
         genesis_cpu_checkpoint(cpu);
     } else if (cmd == 5 && cpu) {
-        /* End this execution burst so the waiter can move the vCPU to the
-         * replacement CPU provider. The live CPUState stays in shared memory. */
+        /* Checkpoint at this translation-block boundary, then leave the shared
+         * TCG context so the replacement provider can take exclusive ownership.
+         * Publish the requested owner here so this provider does not restart
+         * before the supervisor observes the command buffer. */
+        int owner = genesis_cmd_owner();
+        if (owner >= 0 && owner < GENESIS_CPU_PROVIDERS) {
+            qatomic_set(&genesis_owner_request, owner);
+        }
+        genesis_cpu_checkpoint(cpu);
+        genesis_slice_left = 0;
         genesis_transfer_pending = true;
         cpu_exit(cpu);
         genesis_log("cpu-transfer", genesis_owner_index, genesis_tb);
     }
+}
+
+bool genesis_cpu_transfer_pending(void)
+{
+    return genesis_transfer_pending;
 }
 
 void genesis_cpu_before_tb(CPUState *cpu)
@@ -891,6 +1209,7 @@ void genesis_cpu_before_tb(CPUState *cpu)
         error_report("Genesis guest instructions must execute on a CPU provider thread");
         abort();
     }
+    genesis_phase = 1;
     genesis_diag[GD_BEFORE]++;
     genesis_fabric_poll(cpu);
     if (genesis_transfer_pending) {
@@ -911,10 +1230,18 @@ void genesis_cpu_before_tb(CPUState *cpu)
         genesis_slice_left = GENESIS_CPU_SLICE;
     }
     if (genesis_owner_index != genesis_tls_provider) {
-        error_report("Genesis lease owner %d is not the executing provider %d",
-                     genesis_owner_index, genesis_tls_provider);
-        abort();
+        /* The fabric owner can move before this provider leaves the vCPU.
+         * Drop the unused slice and hand the shared TCG context to the
+         * replacement instead of executing under another provider's lease. */
+        genesis_slice_left = 0;
+        qatomic_set(&genesis_owner_request, genesis_owner_index);
+        genesis_transfer_pending = true;
+        cpu_exit(cpu);
+        genesis_log("cpu-lease-handoff", genesis_tls_provider, genesis_owner_index);
+        return;
     }
+    genesis_phase = 2;
+    genesis_diag[GD_LIVE_EIP] = (uint32_t)cpu_env(cpu)->eip;
 }
 
 void genesis_cpu_after_tb(CPUState *cpu)
@@ -923,7 +1250,9 @@ void genesis_cpu_after_tb(CPUState *cpu)
         return;
     }
     genesis_tb++;
+    genesis_phase = 3;
     genesis_diag[GD_EIP] = (uint32_t)cpu_env(cpu)->eip;
+    genesis_diag[GD_LIVE_EIP] = genesis_diag[GD_EIP];
     if (genesis_tls_provider >= 0) {
         genesis_provider_tb[genesis_tls_provider]++;
         genesis_provider_beat[genesis_tls_provider]++;
@@ -937,9 +1266,8 @@ void genesis_cpu_after_tb(CPUState *cpu)
             genesis_log("cpu-progress", genesis_tb, genesis_epochs);
         }
     }
-    if ((genesis_tb & 255) == 0) {
-        genesis_diag_refresh();
-    }
+    /* The supervisor publishes diagnostics. The vCPU thread must not enter
+     * the browser runtime from the translation-block loop. */
     (void)cpu;
 }
 
@@ -954,12 +1282,11 @@ static void genesis_exec_sync_init(void)
 }
 
 static CPUState *genesis_vcpu_cpu;
-static int genesis_running_owner = -1;
 static uint32_t genesis_exec_generation;
 
 static int genesis_requested_owner(void)
 {
-    int owner = genesis_cmd_owner();
+    int owner = qatomic_read(&genesis_owner_request);
     if (owner < 0 || owner >= GENESIS_CPU_PROVIDERS) {
         return genesis_owner_index;
     }
@@ -973,8 +1300,10 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     cpu->thread_id = qemu_get_thread_id();
     cpu->neg.can_do_io = true;
     current_cpu = cpu;
-    genesis_running_owner = id;
+    genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
+    qatomic_set(&genesis_running_owner, id);
     genesis_owner_index = id;
+    genesis_transfer_pending = false;
     genesis_exec_generation++;
     qemu_mutex_unlock_iothread();
     genesis_log("cpu-provider-exec", id, genesis_exec_generation);
@@ -990,21 +1319,78 @@ static void genesis_become_vcpu(CPUState *cpu, int id)
     }
 }
 
+static void genesis_bind_tcg(int id)
+{
+    /* The shared TCG context belongs only to the provider that is executing.
+     * tcg_ctx is thread-local, so the replacement provider must bind the same
+     * context after the previous owner has released it. Wasm TB instances stay
+     * thread-local and are created on demand from the shared TB bytes. */
+    qemu_mutex_lock(&genesis_exec_lock);
+    if (genesis_tcg_owner >= 0 && genesis_tcg_owner != id) {
+        int holder = genesis_tcg_owner;
+        qemu_mutex_unlock(&genesis_exec_lock);
+        error_report("Genesis TCG context is owned by provider %d, not %d", holder, id);
+        abort();
+    }
+    if (!genesis_tcg_registered) {
+        tcg_register_thread();
+        genesis_shared_tcg = tcg_ctx;
+        genesis_tcg_registered = true;
+    } else if (!genesis_shared_tcg) {
+        qemu_mutex_unlock(&genesis_exec_lock);
+        error_report("Genesis shared TCG context is missing");
+        abort();
+    } else {
+        tcg_ctx = genesis_shared_tcg;
+    }
+    genesis_tcg_owner = id;
+    qemu_mutex_unlock(&genesis_exec_lock);
+    genesis_log("cpu-tcg-owner", id, 0);
+}
+
+static void genesis_release_tcg(int id)
+{
+    qemu_mutex_lock(&genesis_exec_lock);
+    if (genesis_tcg_owner == id) {
+        tcg_ctx = NULL;
+        genesis_tcg_owner = -1;
+    }
+    qemu_mutex_unlock(&genesis_exec_lock);
+    genesis_log("cpu-tcg-release", id, 0);
+}
+
 static void genesis_run_vcpu(CPUState *cpu, int id)
 {
+    genesis_bind_tcg(id);
     genesis_become_vcpu(cpu, id);
+    /* Wasm TB instances are thread-local. Drop stale TLB entries so this
+     * provider refills RAM and instantiates translation blocks on its own
+     * core slot instead of using the previous provider's instance. */
+    tlb_flush(cpu);
     init_wasm32();
     qatomic_set(&cpu->exit_request, 1);
     qemu_mutex_lock_iothread();
     do {
-        if (genesis_requested_owner() != id) {
+        if (genesis_cpu_transfer_pending() || genesis_requested_owner() != id) {
             break;
         }
+        if (!qemu_cpu_is_self(cpu)) {
+            /* APIC timer delivery raises CPU_INTERRUPT_POLL unless the
+             * executing thread is cpu->thread. Rebind before guest IRQs. */
+            qemu_thread_get_self(cpu->thread);
+            cpu->thread_id = qemu_get_thread_id();
+            current_cpu = cpu;
+        }
+        genesis_diag[GD_ISSELF] = qemu_cpu_is_self(cpu) ? 1 : 0;
         if (cpu_can_run(cpu)) {
             int r;
             qemu_mutex_unlock_iothread();
+            genesis_phase = 9;
             r = tcg_cpus_exec(cpu);
             genesis_diag[GD_EXEC_RET] = (uint32_t)r;
+            if (r == EXCP_HALTED) {
+                genesis_phase = 10;
+            }
             qemu_mutex_lock_iothread();
             switch (r) {
             case EXCP_DEBUG:
@@ -1022,9 +1408,10 @@ static void genesis_run_vcpu(CPUState *cpu, int id)
             }
         }
         qatomic_set_mb(&cpu->exit_request, 0);
-        if (genesis_requested_owner() != id) {
+        if (genesis_cpu_transfer_pending() || genesis_requested_owner() != id) {
             break;
         }
+        genesis_phase = 8;
         qemu_wait_io_event(cpu);
     } while (!cpu->unplug || cpu_can_run(cpu));
     qemu_mutex_unlock_iothread();
@@ -1036,21 +1423,24 @@ static void *genesis_provider_main(void *arg)
     genesis_tls_provider = id;
     genesis_listen_cmd();
     rcu_register_thread();
-    tcg_register_thread();
     genesis_log("cpu-provider-ready", id, 0);
     for (;;) {
         CPUState *cpu;
         qemu_mutex_lock(&genesis_exec_lock);
+        /* Wait until this provider is the requested owner and the previous
+         * provider has released both the vCPU and the shared TCG context. */
         while (!genesis_vcpu_cpu || genesis_requested_owner() != id ||
-               genesis_running_owner == id) {
+               qatomic_read(&genesis_running_owner) != -1 ||
+               genesis_tcg_owner != -1) {
             qemu_cond_wait(&genesis_exec_cond, &genesis_exec_lock);
         }
         cpu = genesis_vcpu_cpu;
         qemu_mutex_unlock(&genesis_exec_lock);
         genesis_run_vcpu(cpu, id);
+        genesis_release_tcg(id);
         qemu_mutex_lock(&genesis_exec_lock);
-        if (genesis_running_owner == id) {
-            genesis_running_owner = -1;
+        if (qatomic_read(&genesis_running_owner) == id) {
+            qatomic_set(&genesis_running_owner, -1);
         }
         qemu_cond_broadcast(&genesis_exec_cond);
         qemu_mutex_unlock(&genesis_exec_lock);
@@ -1087,6 +1477,63 @@ void genesis_provider_exec_atomic(CPUState *cpu)
     cpu_exec_step_atomic(cpu);
 }
 
+void genesis_note_wakeup(void)
+{
+    genesis_fabric_load();
+    if (!genesis_cpu_on) {
+        return;
+    }
+    genesis_wakeups++;
+    genesis_diag[GD_WAKEUPS] = genesis_wakeups;
+}
+
+void genesis_note_local_cpu(CPUState *cpu)
+{
+    static uint32_t samples;
+    FILE *log;
+    genesis_fabric_load();
+    if (!cpu || genesis_cpu_on) {
+        return;
+    }
+    samples++;
+    if ((samples & 255) != 0) {
+        return;
+    }
+    log = fopen("/genesis-local-cpu.log", "a");
+    if (!log) {
+        return;
+    }
+    fprintf(log, "halted %d irq %u exit %u eip %u eflags %u canrun %d tid %d vclk %u hclk %u",
+            cpu->halted, (unsigned)cpu->interrupt_request,
+            (unsigned)qatomic_read(&cpu->exit_request),
+            (unsigned)cpu_env(cpu)->eip, (unsigned)cpu_env(cpu)->eflags,
+            cpu_can_run(cpu) ? 1 : 0,
+            cpu->thread_id,
+            (unsigned)qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+            (unsigned)qemu_clock_get_ns(QEMU_CLOCK_HOST));
+    {
+        X86CPU *x86 = X86_CPU(cpu);
+        if (x86->apic_state) {
+            APICCommonState *apic = APIC_COMMON(x86->apic_state);
+            int irr = -1, isr = -1;
+            for (int i = 255; i >= 0; i--) {
+                if (irr < 0 && (apic->irr[i >> 5] & (1u << (i & 31)))) {
+                    irr = i;
+                }
+                if (isr < 0 && (apic->isr[i >> 5] & (1u << (i & 31)))) {
+                    isr = i;
+                }
+            }
+            fprintf(log, " apic_init %u apic_expiry %u pending %d tpr %u irr %d isr %d",
+                    apic->initial_count, (unsigned)apic->timer_expiry,
+                    (apic->timer && timer_pending(apic->timer)) ? 1 : 0,
+                    apic->tpr, irr, isr);
+        }
+    }
+    fputc('\n', log);
+    fclose(log);
+}
+
 void genesis_cpu_supervise(CPUState *cpu)
 {
     int seen = -1;
@@ -1094,13 +1541,14 @@ void genesis_cpu_supervise(CPUState *cpu)
     if (!genesis_cpu_on) {
         return;
     }
+    genesis_sample_cpu = cpu;
     genesis_publish_ctrl();
     while (!cpu->unplug) {
         int owner;
-        /* Provider threads call tcg_register_thread(). Starting them from
-         * qemu_init_vcpu races with APIC realize and can overwrite the serial
-         * chardev table before COM1 is bound. */
-        if (!genesis_providers_started && genesis_serial_backend) {
+        /* Provider threads call tcg_register_thread(). Start them only after
+         * machine initialization finishes and COM1 is bound, so APIC realize
+         * cannot race the serial chardev table. */
+        if (!genesis_providers_started && genesis_machine_ready && genesis_serial_backend) {
             genesis_note_serial_where("before-providers");
             genesis_start_providers();
             qemu_mutex_lock(&genesis_exec_lock);
@@ -1108,7 +1556,11 @@ void genesis_cpu_supervise(CPUState *cpu)
             qemu_cond_broadcast(&genesis_exec_cond);
             qemu_mutex_unlock(&genesis_exec_lock);
         }
-        owner = genesis_requested_owner();
+        owner = genesis_cmd_owner();
+        if (owner < 0 || owner >= GENESIS_CPU_PROVIDERS) {
+            owner = genesis_owner_index;
+        }
+        qatomic_set(&genesis_owner_request, owner);
         if (owner != seen) {
             seen = owner;
             cpu_exit(cpu);
@@ -1118,6 +1570,8 @@ void genesis_cpu_supervise(CPUState *cpu)
             qemu_mutex_unlock(&genesis_exec_lock);
         }
         g_usleep(10000);
+        genesis_supervisor_beats++;
+        genesis_diag[GD_SUPERVISOR] = genesis_supervisor_beats;
         genesis_diag_refresh();
     }
 }
