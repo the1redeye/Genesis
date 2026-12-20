@@ -341,7 +341,7 @@ try {
               display();
             },
             async replaceCpu(){
-              cpuFabric.fabric.replace(cpuFabric.peers[3]);
+              await cpuFabric.fabric.replace(cpuFabric.peers[3]);
               report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
               display();
             },
@@ -460,7 +460,7 @@ try {
                !live||live.runningOwner!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
               {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'cpu-provider-exec',grants:report.cpuGrants||0,live,heartbeats:proof.heartbeats}));await new Promise(r=>setTimeout(r,200));continue;}
             report.providerTbAfterLoss=replacementTb;}
-          cpuFabric.fabric.replace(cpuFabric.peers[3]);
+          await cpuFabric.fabric.replace(cpuFabric.peers[3]);
           report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
           if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
           report.cpuRamDistributed=true;
