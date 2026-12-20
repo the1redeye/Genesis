@@ -28,6 +28,8 @@ Its SHA-256 is `e88a026189de4a3102caf05986da3ad362abf4b75e2e9d18f97370014581aa02
 Those processes ran on this host, so `physicalNetworkPeers` stayed false.
 CPU execution remains on the machine running QEMU.
 
+`node genesis-qemu/devices/test-remote-hardware.mjs` replicated a CPU checkpoint across provider processes, restored it after one provider stopped, and read a storage object from a surviving provider. The replacement CPU process refused guest execution because it is not running QEMU.
+
 ## Full acceptance milestone
 
 Tag `full-acceptance-ad97` points at `ec0e7a1` and is on the remote.

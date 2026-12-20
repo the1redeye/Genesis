@@ -68,7 +68,7 @@ export function createGenesisCpuMailbox(fabric, report = {}) {
       if (m.op === 'commit') {
         const bytes = new Uint8Array(m.buffer, 4);
         if (bytes.length < 32) throw Error('Short CPU checkpoint');
-        report.cpuEpoch = fabric.commit(bytes.slice());
+        report.cpuEpoch = await fabric.commit(bytes.slice());
         report.cpuSlices = fabric.slices();
         report.cpuLeaseHeld = false;
         report.cpuMailboxResp = (report.cpuMailboxResp || 0) + 1;
@@ -77,7 +77,7 @@ export function createGenesisCpuMailbox(fabric, report = {}) {
         return;
       }
       if (m.op === 'restore') {
-        const restored = fabric.restore();
+        const restored = await fabric.restore();
         if (m.buffer.byteLength !== 4 + restored.bytes.length) throw Error('Bad CPU restore buffer');
         new Uint8Array(m.buffer, 4).set(restored.bytes);
         report.cpuRestores = (report.cpuRestores || 0) + 1;
