@@ -45,6 +45,12 @@ try {
   assert.deepEqual((await fabric.restore()).bytes, state);
   await fabric.replace(peers[3]);
   assert.deepEqual((await fabric.restore()).bytes, state);
+  const rejoined = cpuAgents.slice(1, 4).map((agent, index) => createRemoteCpuPeer({
+    id: 'rejoined-cpu-' + index, origin: agent.origin, token
+  }));
+  const restored = createCpuFabric(rejoined);
+  assert.deepEqual((await restored.restore()).bytes, state);
+  assert.equal(await rejoined[0].epoch(), await peers[1].epoch());
   const execute = await fetch(cpuAgents[3].origin + '/v1/cpu/execute', {
     method: 'POST', headers: {authorization: 'Bearer ' + token}
   });

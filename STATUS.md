@@ -4,6 +4,12 @@ Verified on 2026-12-20. Times below are America/Denver.
 
 ## GitHub acceptance
 
+Build 72, run `50611773337`, failed on `ca298ad`.
+The distributed Linux boot passed. The pair test then stopped because the server guest heartbeat stalled at 151 while the client guest was still booting. The later provision test failed because a WebRTC peer did not answer its nonce. The OpenStack provision in that same run passed.
+`node cloud/test-pair.cjs` passed locally: `GENESIS_VM_TO_VM_HTTP_PASSED`.
+`node cloud/test-linux.cjs` passed locally: `GENESIS_LINUX_PROVISIONING_PASSED`.
+The 60-second heartbeat check and the nonce check were not weakened.
+
 Build 65, run `50560070619`, passed every acceptance step on `67c2660`.
 The pull request was then merged into `genesis-v146-build` as `26ad0fd`.
 `main` was not modified.
@@ -29,6 +35,7 @@ Those processes ran on this host, so `physicalNetworkPeers` stayed false.
 CPU execution remains on the machine running QEMU.
 
 `node genesis-qemu/devices/test-remote-hardware.mjs` replicated a CPU checkpoint across provider processes, restored it after one provider stopped, and read a storage object from a surviving provider. The replacement CPU process refused guest execution because it is not running QEMU.
+A new client can now read the stored CPU epoch from the provider, so a replacement host can restore a checkpoint it did not commit itself. Provider replacement keeps the replacement origin in the enrollment directory.
 
 ## Full acceptance milestone
 
@@ -97,3 +104,4 @@ Enrollment ignored a client `physical: true` claim from this host.
 No foreign provider answered discovery on this network. QEMU guest execution still uses simulated providers on one device. Remote CPU execution is refused until that device runs a QEMU provider.
 
 `node genesis-qemu/devices/coordinator.mjs` starts a token-protected enrollment listener for agents on other machines. A loopback enrollment request is still rejected as physical proof. No second machine has enrolled.
+No self-hosted worker is connected, so CPU, RAM and storage have not been proven across independent devices.
