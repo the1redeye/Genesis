@@ -85,7 +85,6 @@ jobs:
           node devices/test-remote.mjs
           node devices/test-remote-fabric.mjs
           node devices/test-remote-hardware.mjs
-          node devices/test-discovery.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -95,6 +94,8 @@ jobs:
         run: node smoke/test-browser-quorum.cjs
       - name: Verify WebRTC paging across isolated browser sessions before compiling
         run: NODE_PATH="$PWD/node_modules" node ../genesis-rtc/test.cjs
+      - name: Announce hardware peers and place them by locality
+        run: NODE_PATH="$PWD/node_modules" node devices/test-discovery.mjs
       - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |

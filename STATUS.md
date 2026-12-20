@@ -14,6 +14,8 @@ After CPU failover, dirty pages were committed, the local cache was dropped, pro
 `node devices/test-discovery.mjs` announced peers on a WebTorrent-compatible tracker, kept the announce alive for a newcomer, exchanged CPU, RAM, storage, latency, and stability over direct WebRTC, and placed the active CPU beside the hot RAM and storage with replicas in two regions.
 Same-host peers stayed non-physical. LAN discovery found no foreign provider. No laptop or iPhone enrolled, so real-peer failover is not proven.
 
+Build 74, run `50695427392`, failed on `193d29b` because the discovery test ran before Playwright was installed. The discovery test now runs after the browser dependencies are installed.
+
 Build 73, run `50617940469`, failed on `18502eb` in the pair step. The client guest reached the memory-pressure fill and then hit the boot deadline.
 
 Build 72, run `50611773337`, failed on `ca298ad`.
