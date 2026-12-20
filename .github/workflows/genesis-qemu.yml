@@ -157,6 +157,19 @@ jobs:
           pip install -q python-openstackclient==7.4.0
           openstack --version
           node cloud/test-linux.cjs --openstack
+      - name: Pack the Cloudflare Pages deployment ZIP
+        if: success() && steps.compile.outcome == 'success' && steps.linux_fixture.outcome == 'success'
+        run: |
+          python3 pages/pack.py build-output/pages
+          python3 pages/zip.py build-output/pages "$GITHUB_WORKSPACE/genesis-bz8-pages.zip"
+      - name: Retain the Cloudflare Pages deployment ZIP
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-bz8-pages
+          path: genesis-bz8-pages.zip
+          retention-days: 30
+          if-no-files-found: error
       - name: Retain compiled Genesis QEMU and browser test sources
         if: always() && steps.compile.outcome == 'success'
         uses: actions/upload-artifact@v4

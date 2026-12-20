@@ -19,6 +19,8 @@ Tags `full-acceptance-ad97`, `linux-pid1-soak-ad97`, and `recovery-linux-soak-09
 The upload ZIP is built from `genesis-qemu/build-output/pages`.
 No file exceeds 25 MiB. The live site `genesis-bz8.pages.dev` was still serving the older phone test that keeps CPU and RAM local.
 The new package opens the distributed Linux console. The QEMU runtime reserves 2300 MB of WASM memory.
+The verified ZIP is published at `https://github.com/the1redeye/Genesis/releases/download/genesis-bz8-pages-65/genesis-bz8-pages.zip`.
+Its SHA-256 is `e88a026189de4a3102caf05986da3ad362abf4b75e2e9d18f97370014581aa02`. The largest extracted file is the Linux ISO at 24555520 bytes.
 
 ## Remote RAM
 
