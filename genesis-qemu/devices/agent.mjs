@@ -14,7 +14,7 @@ function authorized(header, token) {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-export function startAgent({role, token, bind = '127.0.0.1', port = 0} = {}) {
+export function startAgent({role, token, bind = '127.0.0.1', port = 0, allowedOrigin = process.env.GENESIS_PROVIDER_ORIGIN || ''} = {}) {
   if (!roles.has(role)) throw Error('Provider role must be cpu, ram or storage');
   if (typeof token !== 'string' || token.length < 32) throw Error('Provider token required');
   const identity = machineIdentity();
@@ -27,6 +27,17 @@ export function startAgent({role, token, bind = '127.0.0.1', port = 0} = {}) {
       res.end(body);
     };
     try {
+      const origin = req.headers.origin;
+      if (origin && allowedOrigin && origin === allowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+        res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Vary', 'Origin');
+      } else if (origin) {
+        return send(403, JSON.stringify({error: 'Origin not allowed'}));
+      }
+      if (req.method === 'OPTIONS') return send(204, '');
       if (req.method === 'GET' && req.url === '/v1/hello') {
         return send(200, JSON.stringify({role, ...identity, pid: process.pid}));
       }

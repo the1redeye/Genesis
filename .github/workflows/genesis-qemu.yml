@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: genesis-qemu-fabric
+  group: genesis-qemu-fabric-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -83,6 +83,7 @@ jobs:
           node ../genesis-cpu/test-fabric.mjs
           node devices/test-enroll.mjs
           node devices/test-remote.mjs
+          node devices/test-remote-fabric.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |

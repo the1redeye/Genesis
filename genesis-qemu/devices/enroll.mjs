@@ -21,16 +21,18 @@ export function createEnrollment({origin, staleMs = 5000} = {}) {
       online: device.online && now - device.lastSeen <= staleMs,
       lastSeen: device.lastSeen,
       machineId: device.machineId,
-      address: device.address
+      address: device.address,
+      origin: device.origin
     }));
   }
-  function enroll({role, label, machineId, address}) {
+  function enroll({role, label, machineId, address, origin}) {
     if (!roles.has(role)) throw Error('Provider role must be cpu, ram or storage');
     if (typeof label !== 'string' || !label || label.length > 80) throw Error('Provider label required');
+    if (origin != null && origin !== '' && !/^https?:\/\/[^/\s]+$/.test(origin)) throw Error('Provider origin must be an http or https origin');
     const id = randomBytes(8).toString('hex');
     const token = randomBytes(16).toString('hex');
     const physical = isPhysicalPeer({remoteAddress: address, machineId}, local);
-    devices.set(id, {id, token, role, label, physical, online: true, lastSeen: Date.now(), machineId: machineId || null, address: address || null});
+    devices.set(id, {id, token, role, label, physical, online: true, lastSeen: Date.now(), machineId: machineId || null, address: address || null, origin: origin || null});
     return {id, token, role, physical};
   }
   function expire() {
