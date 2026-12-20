@@ -1,6 +1,28 @@
 # Genesis status
 
-Verified on 2026-12-19. Times below are America/Denver.
+Verified on 2026-12-20. Times below are America/Denver.
+
+## GitHub acceptance
+
+Build 65, run `50560070619`, passed every acceptance step on `67c2660`.
+The pull request was then merged into `genesis-v146-build` as `26ad0fd`.
+`main` was not modified.
+The cancelled push runs on the pull request branch were concurrency cancellations, not failed acceptance steps.
+Build 53 remains the earlier failure: the distributed boot passed, and the pair test returned a quota error instead of a fleet conflict. That ordering is fixed.
+
+Tags `full-acceptance-ad97`, `linux-pid1-soak-ad97`, and `recovery-linux-soak-0911` are unchanged.
+
+## Phone package
+
+The upload ZIP is built from `genesis-qemu/build-output/pages`.
+No file exceeds 25 MiB. The live site `genesis-bz8.pages.dev` was still serving the older phone test that keeps CPU and RAM local.
+The new package opens the distributed Linux console. The QEMU runtime reserves 2300 MB of WASM memory.
+
+## Remote RAM
+
+`node genesis-qemu/devices/test-remote-fabric.mjs` stored and repaired a guest page on seven provider processes and allowed the Pages origin through CORS.
+Those processes ran on this host, so `physicalNetworkPeers` stayed false.
+CPU execution remains on the machine running QEMU.
 
 ## Full acceptance milestone
 

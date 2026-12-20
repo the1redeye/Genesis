@@ -18,6 +18,7 @@ def copytree(src, dst):
 
 copytree(qemu, out / 'qemu')
 copytree(root / 'smoke', out / 'smoke')
+copytree(root / 'devices', out / 'devices')
 vendor = out / 'vendor'
 vendor.mkdir()
 import os

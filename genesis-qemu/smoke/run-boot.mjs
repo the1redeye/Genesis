@@ -194,7 +194,24 @@ try {
     if(localMode||writableMode)throw Error('Distributed CPU/RAM acceptance uses the Linux ISO storage path');
     const {startPhysicalRamFabric,createGenesisRamMailbox,installGenesisRamWorkerBridge}=await import('/genesis-ram/qemu-mailbox.mjs');
     const {startCpuFabric,createGenesisCpuMailbox,installGenesisCpuWorkerBridge}=await import('/genesis-cpu/qemu-mailbox.mjs');
-    ramFabric=startPhysicalRamFabric(65536);
+    if(params.get('remote')==='1'){
+      const coordinator=params.get('coordinator');
+      const enrollToken=params.get('enrollToken');
+      const providerToken=params.get('providerToken');
+      if(!coordinator||!enrollToken||!providerToken)throw Error('Remote RAM needs a coordinator, enrollment token and provider token');
+      const listed=await fetch(coordinator.replace(/\/$/,'')+'/v1/providers',{headers:{authorization:'Bearer '+enrollToken}});
+      if(!listed.ok)throw Error('Remote provider directory unavailable');
+      const directory=await listed.json();
+      const {startRemoteRamFabric}=await import('/devices/remote-fabric.mjs');
+      ramFabric=startRemoteRamFabric(directory.providers,providerToken,65536);
+      report.peerKind=directory.physicalNetworkPeers?'remote-ram-physical-candidates':'remote-ram-processes';
+      report.physicalNetworkPeers=directory.physicalNetworkPeers===true;
+      report.cpuExecutionHost='local-qemu-provider';
+    }else{
+      ramFabric=startPhysicalRamFabric(65536);
+      report.peerKind=socketMode?'simulated-socket-and-workers':'simulated-workers';
+      report.physicalNetworkPeers=false;
+    }
     cpuFabric=startCpuFabric();
     ramMailbox=createGenesisRamMailbox(ramFabric.memory,report);
     cpuMailbox=createGenesisCpuMailbox(cpuFabric.fabric,report);
@@ -202,8 +219,6 @@ try {
     restoreCpuBridge=installGenesisCpuWorkerBridge();
     report.ramBackend='genesis-provider-cache';
     report.cpuBackend='provider-executed-tcg';
-    report.peerKind=socketMode?'simulated-socket-and-workers':'simulated-workers';
-    report.physicalNetworkPeers=false;
     report.guestSwapIsPhysicalRam=false;
   }
   if(!localMode)restoreWorkerBridge=installGenesisISOWorkerBridge();

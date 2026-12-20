@@ -14,6 +14,7 @@ const mounts = [
   ['/genesis-cpu/', path.join(root, '../genesis-cpu')],
   ['/genesis-control/', path.join(root, '../genesis-control')],
   ['/genesis-storage/', path.join(root, '../genesis-storage')],
+  ['/devices/', path.join(root, 'devices')],
   ['/smoke/', path.join(root, 'smoke')],
   ['/qemu/', path.join(output, 'qemu-web')],
   ['/fixtures/', path.join(output, 'smoke')],
