@@ -29,7 +29,7 @@ The quota check now yields to a fleet slot conflict. A free slot still returns 4
 `node genesis-qemu/cloud/test-service.cjs` printed `GENESIS_FLEET_QUOTA_CONFLICT_PASSED` and `GENESIS_QUOTA_STILL_ENFORCED`.
 The acceptance test was not weakened.
 
-The quota fix is on `cursor/machine-init-stall-ad97`. GitHub acceptance has not finished. The pull request is not merged.
+The quota fix is on `cursor/machine-init-stall-ad97`. GitHub acceptance run `50548333792` did not finish. The regression step hung after `devices/test-remote.mjs` tried to bind `172.30.0.2`, which the runner does not have. The agent exited, and the test waited for a startup line until the 120-minute job timeout cancelled the run. The pull request is not merged.
 
 ## Phone package
 

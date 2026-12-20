@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {once} from 'node:events';
+import os from 'node:os';
 import {createPhysicalMemory, PAGE} from '../../genesis-ram/physical.mjs';
 import {encode} from '../../genesis-ram/pages.mjs';
 import {startAgent} from './agent.mjs';
@@ -13,17 +14,29 @@ import {createEnrollment, serveEnrollment} from './enroll.mjs';
 import {machineIdentity} from './identity.mjs';
 
 const token = randomBytes(24).toString('hex');
-const bind = '172.30.0.2';
+function localBind() {
+  if (process.env.GENESIS_PROVIDER_BIND) return process.env.GENESIS_PROVIDER_BIND;
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if ((entry.family === 'IPv4' || entry.family === 4) && !entry.internal) return entry.address;
+    }
+  }
+  return '127.0.0.1';
+}
+const bind = localBind();
 const agents = [];
 async function launch(role) {
   const child = spawn(process.execPath, [new URL('./agent.mjs', import.meta.url).pathname, '--role', role, '--bind', bind, '--port', '0'], {
     env: {...process.env, GENESIS_PROVIDER_TOKEN: token},
     stdio: ['ignore', 'pipe', 'inherit']
   });
-  const [line] = await once(child.stdout, 'data');
-  const text = String(line);
-  const started = JSON.parse(text.slice(text.indexOf('{')));
   agents.push(child);
+  const ready = once(child.stdout, 'data').then(([line]) => String(line));
+  const failed = once(child, 'exit').then(([code]) => {
+    throw Error('Provider agent exited before listening: ' + code);
+  });
+  const text = await Promise.race([ready, failed]);
+  const started = JSON.parse(text.slice(text.indexOf('{')));
   return started;
 }
 
