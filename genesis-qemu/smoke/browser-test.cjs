@@ -236,6 +236,18 @@ const server=http.createServer(async(req,res)=>{
      assert.ok(report.providerTbAfterLoss>8);
      assert.equal(report.liveDiag.circular,0);
      assert.ok(report.heartbeatAfterRamDrop>=report.heartbeatBeforeRamDrop+2);
+     assert.equal(report.postCpuRamDrop,true);
+     assert.ok(report.commitsAfterPostCpuWriteback>=report.commitsBeforePostCpuWriteback);
+     assert.ok(report.providerFillsAfterPostCpuDrop>report.providerFillsBeforePostCpuDrop);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatBeforePostCpuDrop+2);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatAtCpuLoss);
+     assert.equal(report.guestRebooted,false);
+     console.log('GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED',JSON.stringify({
+       commitsBefore:report.commitsBeforePostCpuWriteback,commitsAfter:report.commitsAfterPostCpuWriteback,
+       fillsBefore:report.providerFillsBeforePostCpuDrop,fillsAfter:report.providerFillsAfterPostCpuDrop,
+       heartbeatBefore:report.heartbeatBeforePostCpuDrop,heartbeatAfter:report.heartbeatAfterPostCpuDrop,
+       guestRebooted:report.guestRebooted
+     }));
      console.log('GENESIS_QEMU_LINUX_DISTRIBUTED_CPU_RAM_PASSED',JSON.stringify({
        ramFills:report.ramFills,ramProviderFills:report.ramProviderFills,ramCommits:report.ramCommits,
        cpuEpoch:report.cpuEpoch,cpuGrants:report.cpuGrants,cpuRestores:report.cpuRestores,

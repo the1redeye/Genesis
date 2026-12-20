@@ -85,6 +85,7 @@ jobs:
           node devices/test-remote.mjs
           node devices/test-remote-fabric.mjs
           node devices/test-remote-hardware.mjs
+          node devices/test-discovery.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |

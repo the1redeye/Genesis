@@ -460,9 +460,56 @@ try {
                !live||live.runningOwner!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
               {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'cpu-provider-exec',grants:report.cpuGrants||0,live,heartbeats:proof.heartbeats}));await new Promise(r=>setTimeout(r,200));continue;}
             report.providerTbAfterLoss=replacementTb;}
-          await cpuFabric.fabric.replace(cpuFabric.peers[3]);
-          report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
-          if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
+          if(report.cpuReplicasAfterRepair!==3){
+            await cpuFabric.fabric.replace(cpuFabric.peers[3]);
+            report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
+            if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
+          }
+          // After the replacement CPU is executing, write dirty cache pages
+          // back to the providers, drop the local cache, and require the same
+          // Linux heartbeat to resume from provider fills. No QEMU rebuild.
+          if(!report.postCpuRamDrop){
+            const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+            if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
+            channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
+            const live=channel.readFabricCounters();
+            report.dirtyBeforePostCpuWriteback=live?.dirty??null;
+            report.commitsBeforePostCpuWriteback=report.ramCommits||0;
+            Atomics.store(channel.fabricCommand,0,1);
+            const writebackUntil=performance.now()+20000;
+            while(performance.now()<writebackUntil&&Atomics.load(channel.fabricCommand,0)!==0)
+              await new Promise(r=>setTimeout(r,50));
+            if(Atomics.load(channel.fabricCommand,0)!==0)
+              throw Error('Dirty RAM writeback was not consumed: '+Atomics.load(channel.fabricCommand,0));
+            await new Promise(r=>setTimeout(r,1500));
+            report.commitsAfterPostCpuWriteback=report.ramCommits||0;
+            if(report.commitsAfterPostCpuWriteback<report.commitsBeforePostCpuWriteback)
+              throw Error('RAM commits fell during post-failover writeback');
+            report.providerFillsBeforePostCpuDrop=report.ramProviderFills||0;
+            report.heartbeatBeforePostCpuDrop=proof.heartbeats;
+            Atomics.store(channel.fabricCommand,0,2);
+            report.postCpuRamDrop=true;
+            report.recoveryMode='post-cpu-cache-drop';
+            display();
+            continue;
+          }
+          if((report.ramProviderFills||0)<=(report.providerFillsBeforePostCpuDrop||0)){
+            display();
+            console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'post-cpu-ram-refill',heartbeats:proof.heartbeats,providerFills:report.ramProviderFills||0,need:report.providerFillsBeforePostCpuDrop,commits:report.ramCommits||0}));
+            await new Promise(r=>setTimeout(r,200));
+            continue;
+          }
+          if(proof.heartbeats<report.heartbeatBeforePostCpuDrop+2){
+            display();
+            console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'post-cpu-heartbeat',heartbeats:proof.heartbeats,need:report.heartbeatBeforePostCpuDrop+2}));
+            await new Promise(r=>setTimeout(r,200));
+            continue;
+          }
+          if(proof.invalid||proof.heartbeats<report.heartbeatAtCpuLoss)
+            throw Error('Linux heartbeat restarted after CPU failover');
+          report.providerFillsAfterPostCpuDrop=report.ramProviderFills;
+          report.heartbeatAfterPostCpuDrop=proof.heartbeats;
           report.cpuRamDistributed=true;
           report.guestRebooted=false;
         }

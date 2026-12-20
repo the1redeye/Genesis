@@ -4,6 +4,18 @@ Verified on 2026-12-20. Times below are America/Denver.
 
 ## GitHub acceptance
 
+Checkpoint tag `checkpoint-18502eb-ad97` points at `18502eb`.
+`main` was not modified. QEMU was not rebuilt for the recovery proof.
+
+`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed on the existing local runtime.
+After CPU failover, dirty pages were committed, the local cache was dropped, provider fills rose from 35761 to 36086, and the Linux heartbeat advanced from 126 to 139 without a reboot.
+`GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
+
+`node devices/test-discovery.mjs` announced peers on a WebTorrent-compatible tracker, kept the announce alive for a newcomer, exchanged CPU, RAM, storage, latency, and stability over direct WebRTC, and placed the active CPU beside the hot RAM and storage with replicas in two regions.
+Same-host peers stayed non-physical. LAN discovery found no foreign provider. No laptop or iPhone enrolled, so real-peer failover is not proven.
+
+Build 73, run `50617940469`, failed on `18502eb` in the pair step. The client guest reached the memory-pressure fill and then hit the boot deadline.
+
 Build 72, run `50611773337`, failed on `ca298ad`.
 The distributed Linux boot passed. The pair test then stopped because the server guest heartbeat stalled at 151 while the client guest was still booting. The later provision test failed because a WebRTC peer did not answer its nonce. The OpenStack provision in that same run passed.
 `node cloud/test-pair.cjs` passed locally: `GENESIS_VM_TO_VM_HTTP_PASSED`.
