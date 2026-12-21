@@ -1,5 +1,17 @@
 const http=require('node:http');
-const {compute}=require('../../genesis-openstack/compute.cjs');
+// The native /v1 management API is the runtime control plane. The optional
+// Compute adapter is loaded only when a client actually calls /v2.1.
+let computeModule;
+function loadCompute(){
+  if(computeModule!==undefined)return computeModule;
+  try{computeModule=require('../../genesis-openstack/compute.cjs').compute;}
+  catch(error){
+    const missing=error.code==='MODULE_NOT_FOUND'&&String(error.message).includes('genesis-openstack/compute.cjs');
+    if(!missing)throw error;
+    computeModule=null;
+  }
+  return computeModule;
+}
 const {randomUUID,randomBytes}=require('node:crypto');
 const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
@@ -223,7 +235,21 @@ async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used
       const nova=/^\/v2\.1(?:\/|$)/.test(req.url);
       const readOnly=nova?req.headers['x-auth-token']===reader:req.headers.authorization==='Bearer '+reader;
       if(readOnly&&req.method!=='GET')return send(403,{});
-      if(nova)return await (readOnly?readCompute:handleCompute)(req,res);
+      if(nova){
+        if(handleCompute===undefined){
+          const compute=loadCompute();
+          if(compute){
+            handleCompute=compute({...manager,create(...args){
+              if(closing)throw Object.assign(Error('Console detached'),{status:409});
+              return manager.create(...args);
+            }},profile,origin,secret,false,projectId);
+            readCompute=compute(manager,profile,origin,reader,false,projectId);
+          }else handleCompute=readCompute=null;
+        }
+        const handler=readOnly?readCompute:handleCompute;
+        if(!handler)return send(404,{error:'Compute adapter is not installed'});
+        return await handler(req,res);
+      }
       if(!readOnly&&req.headers.authorization!=='Bearer '+secret)return send(401,{});
       if(req.url==='/v1/project'&&req.method==='GET')
         return send(200,{projectId,userId:readOnly?readerId:ownerId,role:readOnly?'reader':'owner',
@@ -256,11 +282,6 @@ async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
   origin='http://127.0.0.1:'+server.address().port;
-  handleCompute=compute({...manager,create(...args){
-    if(closing)throw Object.assign(Error('Console detached'),{status:409});
-    return manager.create(...args);
-  }},profile,origin,secret,false,projectId);
-  readCompute=compute(manager,profile,origin,reader,false,projectId);
   return {origin,readerHeaders:{Authorization:'Bearer '+reader},url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     detach};
 }

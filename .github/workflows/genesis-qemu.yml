@@ -67,6 +67,8 @@ jobs:
           node smoke/test_socket_harness.cjs
           node smoke/test_boot_proof.mjs
           node cloud/test-service.cjs
+          node cloud/test-project.cjs
+          node cloud/test-native-without-adapter.cjs
           bash ../genesis-storage/qemu/test-driver.sh
           node ../genesis-storage/qemu/test-writable-acceptance.mjs
           node ../genesis-ram/test-live.mjs
@@ -82,6 +84,7 @@ jobs:
           node ../genesis-ram/test-mailbox.mjs
           node ../genesis-cpu/test-fabric.mjs
           node devices/test-enroll.mjs
+          node devices/test-shard-link.mjs
           node devices/test-remote.mjs
           node devices/test-remote-fabric.mjs
           node devices/test-remote-hardware.mjs
@@ -157,14 +160,9 @@ jobs:
       - name: Provision Linux, recover swap and verify guest TCP HTTP with zero viewers
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
         run: node cloud/test-linux.cjs
-      - name: Manage a second real Linux instance using OpenStackClient and the Genesis viewer
+      - name: Manage a second real Linux instance using the native Genesis management API
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.writable_fixture.outcome == 'success'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/osc"
-          source "$RUNNER_TEMP/osc/bin/activate"
-          pip install -q python-openstackclient==7.4.0
-          openstack --version
-          node cloud/test-linux.cjs --openstack
+        run: node cloud/test-native-management.cjs
       - name: Pack the Cloudflare Pages deployment ZIP
         if: success() && steps.compile.outcome == 'success' && steps.linux_fixture.outcome == 'success'
         run: |

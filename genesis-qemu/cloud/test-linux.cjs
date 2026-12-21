@@ -2,11 +2,12 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {listen,controller,profile}=require('./service.cjs');
 const viaCLI=process.argv.includes('--openstack');
-const {client}=require('../../genesis-openstack/client.cjs');
+const client=viaCLI?require('../../genesis-openstack/client.cjs').client:null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
   const manager=controller(),service=await listen(manager);
   const cli=viaCLI?client(service.origin,service.url.split('#')[1]):null;
+  if(viaCLI&&!cli)throw Error('OpenStack client unavailable');
   let browser;
   try{
     browser=await chromium.launch({headless:true});
