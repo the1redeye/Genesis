@@ -19,6 +19,10 @@ Fixes now in tree:
 
 Three consecutive full acceptance greens are still required. Physical peer failover without a guest reboot is not proven yet.
 
+Physical join (America/Denver, tunnel live):
+- laptop: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=laptop&physical=1&region=west`
+- iPhone: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=iphone&physical=1&region=east`
+
 `node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed earlier on the local runtime with `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
 Same-host browser RAM failover still passes and stays non-physical.
 
