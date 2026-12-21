@@ -67,6 +67,7 @@ export async function joinSwarm({trackerUrl, advertisement, infoHash, peerId = c
     await pc.setRemoteDescription(offer);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
+    await iceDone(pc);
     send({answer: pc.localDescription.toJSON(), to_peer_id: remoteId, offer_id: offerId});
   }
   async function bindChannel(channel, remoteId) {
@@ -158,6 +159,7 @@ export async function joinSwarm({trackerUrl, advertisement, infoHash, peerId = c
       else queued.push(event.candidate.toJSON());
     });
     await pc.setLocalDescription(local);
+    await iceDone(pc);
     send({offers: [{offer_id: offerId, offer: pc.localDescription.toJSON(), to_peer_id: toPeerId}]});
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Provider channel did not open')), 20000);
