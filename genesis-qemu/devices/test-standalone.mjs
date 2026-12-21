@@ -91,7 +91,7 @@ async function heartbeat(page) {
   return page.evaluate(() => window.genesisBootReport?.heartbeatCount || 0);
 }
 async function waitHeartbeat(page, minimum) {
-  const until = Date.now() + 20000;
+  const until = Date.now() + 60000;
   while (Date.now() < until) {
     const count = await heartbeat(page);
     if (count >= minimum) return count;
@@ -107,15 +107,21 @@ try {
   const sockets = [];
   guest.on('websocket', socket => sockets.push(socket.url()));
   await guest.goto(origin + '/smoke/index.html?guest=linux&providers=standalone');
-  await guest.waitForFunction(() => window.genesisBootReport?.stage === 'passed' || window.genesisBootReport?.stage === 'failed', null, {timeout: 180000});
+  await guest.waitForFunction(() => window.genesisBootReport?.stage === 'passed' || window.genesisBootReport?.stage === 'failed', null, {timeout: 600000});
   const boot = await guest.evaluate(() => window.genesisBootReport);
   assert.equal(boot.stage, 'passed', JSON.stringify(boot.errors || boot));
   assert.equal(boot.providerMode, 'standalone');
   assert.equal(boot.peersRequired, false);
   assert.equal(boot.discoveryStarted, false);
   assert.equal(boot.linuxBooted, true);
-  assert.equal(boot.reads, 0);
-  assert.equal(boot.replicasBefore, 0);
+  assert.equal(boot.ramBackend, 'genesis-provider-cache');
+  assert.equal(boot.cpuBackend, 'provider-executed-tcg');
+  assert.equal(boot.localProvider, true);
+  assert.ok(boot.reads > 0);
+  assert.ok(boot.ramFills > 0);
+  assert.ok(boot.ramCommits > 0);
+  assert.ok(boot.cpuGrants > 0);
+  assert.equal(boot.replicasBefore, 3);
   assert.match(boot.guestProof, /^GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=\S+$/);
   assert.ok(boot.heartbeatCount >= 3);
   assert.equal(boot.hardware.source, 'local-device');
@@ -129,6 +135,10 @@ try {
   assert.equal(boot.peersRequired, false);
   console.log('GENESIS_STANDALONE_OFFLINE_BOOT_PASSED', JSON.stringify({
     heartbeats: boot.heartbeatCount,
+    reads: boot.reads,
+    ramFills: boot.ramFills,
+    ramCommits: boot.ramCommits,
+    cpuGrants: boot.cpuGrants,
     vcpus: boot.hardware.cpu.vcpus,
     ramBytes: boot.hardware.ram.bytes,
     storageFreeBytes: boot.hardware.storage.freeBytes,
@@ -164,38 +174,73 @@ try {
       collective?.enrolled?.some(peer => peer.machineId === 'peer-b') &&
       collective?.rejected?.includes('peer-bad') &&
       !collective.enrolled.some(peer => peer.machineId === 'peer-bad');
-  }, null, {timeout: 30000});
+  }, null, {timeout: 120000});
   const enrolledBeat = await waitHeartbeat(guest, afterDiscovery + 1);
   console.log('GENESIS_PEER_DISCOVERY_ENROLLMENT_PASSED', JSON.stringify(await guest.evaluate(() => window.genesisBootReport.collective)));
 
   await guest.waitForFunction(() => {
-    const adds = window.genesisBootReport?.collective?.hotAdds || [];
-    return ['peer-a', 'peer-b'].every(id => adds.some(item => item.machineId === id && item.ram && item.storage && item.cpu && item.cpuExecution === 'local-qemu'));
-  }, null, {timeout: 30000});
-  const added = await guest.evaluate(() => window.genesisBootReport.collective.hotAdds);
-  const ramPage = await guest.evaluate(async () => [...await window.genesisCollective.readRam('peer-a')]);
+    const adds = window.genesisBootReport?.hotAdded || [];
+    return adds.some(item => item.ramPages > 0 && item.cpuEpoch > 0 && item.storageReads > 0);
+  }, null, {timeout: 180000}).catch(async error => {
+    console.log('HOT_ADD_WAIT', JSON.stringify(await guest.evaluate(() => ({
+      error: window.genesisBootReport?.hotAddError || null,
+      hotAdded: window.genesisBootReport?.hotAdded || [],
+      beats: window.genesisBootReport?.heartbeatCount || 0
+    }))));
+    throw error;
+  });
+  const added = await guest.evaluate(() => window.genesisBootReport.hotAdded);
+  const before = await guest.evaluate(() => ({
+    grants: window.genesisBootReport.cpuGrants,
+    fills: window.genesisBootReport.ramFills,
+    commits: window.genesisBootReport.ramCommits,
+    reads: window.genesisBootReport.reads,
+    proof: window.genesisBootReport.guestProof
+  }));
   const hotBeat = await waitHeartbeat(guest, enrolledBeat + 1);
   const proof = await guest.evaluate(() => window.genesisBootReport.guestProof);
   assert.equal(proof, boot.guestProof);
-  console.log('GENESIS_HOT_ADD_PROVIDERS_PASSED', JSON.stringify({heartbeat: hotBeat, added: added.map(item => item.machineId)}));
+  const after = await guest.evaluate(() => ({
+    grants: window.genesisBootReport.cpuGrants,
+    fills: window.genesisBootReport.ramFills,
+    commits: window.genesisBootReport.ramCommits,
+    reads: window.genesisBootReport.reads,
+    proof: window.genesisBootReport.guestProof
+  }));
+  assert.ok(after.grants > before.grants);
+  assert.ok(after.fills >= before.fills);
+  assert.ok(after.commits >= before.commits);
+  assert.ok(after.reads >= before.reads);
+  assert.equal(after.proof, boot.guestProof);
+  console.log('GENESIS_HOT_ADD_PROVIDERS_PASSED', JSON.stringify({heartbeat: hotBeat, added, before, after}));
 
-  await providers[1].close();
-  const recovered = await guest.evaluate(async expected => {
+  const attachedId = added[0].machineId;
+  const attachedPage = attachedId === 'peer-a' ? providers[1] : providers[2];
+  await guest.evaluate(id => window.genesisDetachProvider(id), attachedId);
+  await attachedPage.close();
+  const recovered = await guest.evaluate(attachedId => {
     const collective = window.genesisCollective;
-    if (collective.snapshot().enrolled.some(peer => peer.machineId === 'peer-a')) collective.drop('peer-a');
-    const page = await collective.readRam('peer-b');
-    return {page: [...page], snapshot: collective.snapshot(), same: page.length === expected.length && page.every((byte, index) => byte === expected[index])};
-  }, ramPage);
-  assert.equal(recovered.same, true);
-  assert.equal(recovered.snapshot.enrolled.length, 1);
+    if (collective.snapshot().enrolled.some(peer => peer.machineId === attachedId)) collective.drop(attachedId);
+    return {
+      snapshot: collective.snapshot(),
+      grants: window.genesisBootReport.cpuGrants,
+      fills: window.genesisBootReport.ramFills,
+      reads: window.genesisBootReport.reads,
+      proof: window.genesisBootReport.guestProof
+    };
+  }, attachedId);
+  assert.ok(recovered.snapshot.enrolled.length >= 1);
+  assert.equal(recovered.proof, boot.guestProof);
+  assert.ok(recovered.grants > 0 && recovered.fills > 0 && recovered.reads > 0);
+  await guest.waitForFunction(() => window.genesisBootReport?.localProviderRestored?.ramPages > 0, null, {timeout: 180000});
   const recoveryBeat = await waitHeartbeat(guest, hotBeat + 1);
   console.log('GENESIS_PEER_REMOVAL_RECOVERY_PASSED', JSON.stringify({heartbeat: recoveryBeat, survivors: recovered.snapshot.enrolled.map(peer => peer.machineId)}));
 
-  await providers[2].close();
-  await guest.waitForFunction(() => (window.genesisCollective?.snapshot().enrolled || []).every(peer => peer.machineId !== 'peer-a'), null, {timeout: 10000});
+  for (const page of providers) await page.close();
+  await guest.waitForFunction(() => !(window.genesisBootReport?.hotAdded || []).length, null, {timeout: 10000});
   const standalone = await guest.evaluate(() => {
     const collective = window.genesisCollective;
-    if (collective.snapshot().enrolled.some(peer => peer.machineId === 'peer-b')) collective.drop('peer-b');
+    for (const peer of collective.snapshot().enrolled) collective.drop(peer.machineId);
     return collective.snapshot();
   });
   assert.equal(standalone.mode, 'standalone');

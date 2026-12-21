@@ -9,7 +9,7 @@
     text('stage', report.stage);
     text('beat', report.heartbeatCount || 0);
     text('cpu-owner', live.runningOwner ?? report.cpuOwnerIndex ?? '—');
-    text('tb0', live.providerTb0 || 0);
+    text('tb0', live.providerTb0 || report.liveDiag?.providerTb0 || 0);
     text('tb1', live.providerTb1 || 0);
     text('grants', report.cpuGrants || live.grants || 0);
     text('fills', report.ramProviderFills || report.ramFills || 0);

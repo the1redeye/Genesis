@@ -82,6 +82,18 @@ export function createCpuFabric(initial) {
       if (owner === id) owner = alive[0].id;
       return {lost: id, owner, replicas: alive.length};
     },
+    async adopt(next, spareId) {
+      must(next && typeof next.id === 'string' && !peers.some(peer => peer.id === next.id && peer.live()),
+        'Additional CPU provider required');
+      const spare = peers.find(peer => peer.id === spareId && peer.live());
+      must(spare && spare.id !== owner, 'CPU spare required');
+      const snapshot = epoch ? await this.restore() : null;
+      if (snapshot) await next.commit(snapshot.epoch, snapshot.bytes);
+      spare.stop();
+      peers = peers.filter(peer => peer.live()).concat(next);
+      must(peers.length === 3, 'CPU fabric needs three live providers');
+      return {replicas: 3, epoch, provider: next.id, owner};
+    },
     async replace(next) {
       must(next && typeof next.id === 'string' && !peers.some(p => p.id === next.id && p.live()),
         'Replacement CPU provider required');
