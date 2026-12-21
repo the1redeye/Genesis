@@ -17,7 +17,7 @@ Fixes now in tree:
 - `GENESIS_REPAIR_PROGRESS` logs repair phase, heartbeats, outstanding RTC state, and capacity pending slots.
 - Laptop/iPhone join URLs use `?machine=laptop|iphone&physical=1`; `devices/test-physical-failover.mjs` waits for that pair.
 
-Three consecutive full acceptance greens are still required. Physical peer failover without a guest reboot is not proven yet.
+Build 87, run `50808795272`, passed every acceptance step on `52cce2a`. That tree is preserved as tag `checkpoint-build-87-ad97`. PR #3 is an ancestor of PR #4, so the standalone branch already contains the Pages ZIP, RTC reconnect, and remote-hardware recovery changes. Three consecutive full acceptance greens are still required before merging into `genesis-v146-build`. Physical peer failover without a guest reboot is not proven yet. `main` stays unchanged.
 
 Standalone local boot is covered by `node devices/test-standalone.mjs`. The guest boots from local assets with no tracker, then discovery starts, authenticated peers are hot-added, and the same guest returns to standalone operation after those peers leave. Same-host peers in that test are not physical devices.
 

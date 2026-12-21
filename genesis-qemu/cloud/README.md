@@ -1,5 +1,7 @@
 # Genesis local instance service
 
+This branch already contains the Pages ZIP and remote-hardware recovery work from the earlier development line. Native `/v1` management does not require OpenStack.
+
 The service owns up to two volatile Linux instances. Start it from the genesis-qemu
 directory with Node 22 after following the repository's QEMU build workflow
 through preparation and native verification of the writable Linux fixture.
