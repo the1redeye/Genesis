@@ -27,8 +27,15 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     return viewer;
   }
   try{
-    browser=await chromium.launch({headless:true});
+    browser=await chromium.launch({headless:true,args:[
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+      '--disable-hang-monitor'
+    ]});
     const first=await open();
+    await first.bringToFront();
     await first.click('#create');
     await until(f=>f.instances[0]?.state==='BUILD');
     await call('/client','POST',409);
@@ -36,6 +43,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     const initial=(await until(f=>f.canAdd,2520000)).instances[0];
     console.log('GENESIS_PAIR_BOOT server',initial.bootId,initial.heartbeat);
     const second=await open();
+    await second.bringToFront();
     await second.click('#add');
     await until(f=>f.instances[1]?.state==='BUILD');
     await second.close();
