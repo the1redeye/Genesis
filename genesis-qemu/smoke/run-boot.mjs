@@ -194,7 +194,22 @@ try {
     if(localMode||writableMode)throw Error('Distributed CPU/RAM acceptance uses the Linux ISO storage path');
     const {startPhysicalRamFabric,createGenesisRamMailbox,installGenesisRamWorkerBridge}=await import('/genesis-ram/qemu-mailbox.mjs');
     const {startCpuFabric,createGenesisCpuMailbox,installGenesisCpuWorkerBridge}=await import('/genesis-cpu/qemu-mailbox.mjs');
-    if(params.get('remote')==='1'){
+    if(params.get('browserRam')==='1'){
+      const tracker=params.get('tracker');
+      if(!tracker)throw Error('Browser RAM needs a tracker URL');
+      const {joinSwarm}=await import('/devices/swarm.mjs');
+      const {connectBrowserRam}=await import('/devices/browser-ram.mjs');
+      const swarm=await joinSwarm({
+        trackerUrl:tracker,intervalMs:4000,
+        advertisement:{machineId:'linux-host',region:'west',cpu:true,ram:false,storage:false,latencyMs:1,stability:1,physical:false}
+      });
+      ramFabric=await connectBrowserRam(swarm,{pageCount:65536,need:7,timeoutMs:30000});
+      ramFabric.swarm=swarm;
+      report.peerKind='browser-webrtc-providers';
+      report.physicalNetworkPeers=false;
+      report.browserRamPlacement=ramFabric.placement;
+      report.cpuExecutionHost='local-qemu-provider';
+    }else if(params.get('remote')==='1'){
       const coordinator=params.get('coordinator');
       const enrollToken=params.get('enrollToken');
       const providerToken=params.get('providerToken');

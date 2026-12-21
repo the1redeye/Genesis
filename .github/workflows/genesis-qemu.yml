@@ -96,6 +96,8 @@ jobs:
         run: NODE_PATH="$PWD/node_modules" node ../genesis-rtc/test.cjs
       - name: Announce hardware peers and place them by locality
         run: NODE_PATH="$PWD/node_modules" node devices/test-discovery.mjs
+      - name: Hold guest RAM on browser providers and survive one provider loss
+        run: NODE_PATH="$PWD/node_modules" node devices/test-browser-ram.mjs
       - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |

@@ -147,9 +147,17 @@ export async function serveTracker({port = 0, host = '127.0.0.1', staleMs = 3000
         if (!infoHash || peerId.length !== 20) continue;
         touch(infoHash, {peerId, host: req.socket.remoteAddress, port: Number(message.port) || 0, socket});
         const targets = live(infoHash).filter(peer => peer.peerId !== peerId && peer.socket && peer.socket !== socket);
+        sockets.get(socket)?.send({
+          action: 'announce',
+          info_hash: infoHash,
+          peer_id: peerId,
+          peers: targets.map(peer => ({peerId: peer.peerId, host: peer.host}))
+        });
         for (const offer of message.offers || []) {
-          const target = targets.shift();
-          if (!target) break;
+          const target = offer.to_peer_id
+            ? targets.find(peer => peer.peerId === offer.to_peer_id)
+            : targets.shift();
+          if (!target) continue;
           sockets.get(target.socket)?.send({
             action: 'announce',
             info_hash: infoHash,

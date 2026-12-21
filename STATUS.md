@@ -4,7 +4,7 @@ Verified on 2026-12-20. Times below are America/Denver.
 
 ## GitHub acceptance
 
-Checkpoint tag `checkpoint-18502eb-ad97` points at `18502eb`.
+Checkpoint tag `checkpoint-c7ee01e-ad97` points at `c7ee01e`. The earlier tag `checkpoint-18502eb-ad97` is unchanged.
 `main` was not modified. QEMU was not rebuilt for the recovery proof.
 
 `node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed on the existing local runtime.
@@ -12,7 +12,13 @@ After CPU failover, dirty pages were committed, the local cache was dropped, pro
 `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
 
 `node devices/test-discovery.mjs` announced peers on a WebTorrent-compatible tracker, kept the announce alive for a newcomer, exchanged CPU, RAM, storage, latency, and stability over direct WebRTC, and placed the active CPU beside the hot RAM and storage with replicas in two regions.
-Same-host peers stayed non-physical. LAN discovery found no foreign provider. No laptop or iPhone enrolled, so real-peer failover is not proven.
+Same-host peers stayed non-physical.
+
+`node smoke/browser-test.cjs --linux-iso --socket-peers --browser-ram` booted the same Linux guest with guest RAM held by seven browser providers. Two of those providers were removed. The guest heartbeat continued, and after CPU failover the dirty pages were committed and refilled. `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED` with fills from 35844 to 57282 and heartbeat from 180 to 182. Those browser providers ran on this host, so they are not laptop or iPhone proof.
+
+A public join page is available for a laptop or iPhone browser. No foreign device announced, so real-peer failover is not proven.
+
+Build 75, run `50695799850`, failed on `c7ee01e` in the WebRTC RAM preflight after that preflight had already printed `GENESIS_RTC_RAM_PASSED`. The same preflight passed locally four times. The discovery step was not reached.
 
 Build 74, run `50695427392`, failed on `193d29b` because the discovery test ran before Playwright was installed. The discovery test now runs after the browser dependencies are installed.
 

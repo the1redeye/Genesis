@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis provider</title>
+<p id="status">Joining the Genesis hardware swarm.</p>
+<script type="module">
+  window.addEventListener('error', event => { window.genesisPeerError = event.message; });
+  import {joinSwarm} from './swarm.mjs';
+  const params = new URLSearchParams(location.search);
+  const status = document.getElementById('status');
+  const trackerUrl = params.get('tracker') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/tracker');
+  const started = performance.now();
+  try {
+    await fetch(location.href, {cache: 'no-store'});
+    const latencyMs = Math.max(0, Math.round(performance.now() - started));
+    const swarm = await joinSwarm({
+      trackerUrl,
+      intervalMs: 4000,
+      serveRam: params.get('ram') !== '0',
+      serveStorage: params.get('storage') !== '0',
+      advertisement: {
+        machineId: params.get('machine') || ('browser-' + crypto.getRandomValues(new Uint32Array(1))[0].toString(16)),
+        region: params.get('region') || 'local',
+        cpu: params.get('cpu') === '1',
+        ram: params.get('ram') !== '0',
+        storage: params.get('storage') !== '0',
+        latencyMs,
+        stability: 1,
+        physical: false
+      }
+    });
+    window.genesisProvider = swarm;
+    status.textContent = 'Announced ' + swarm.advertisement.machineId + ' as RAM and storage. Leave this page open.';
+  } catch (error) {
+    window.genesisPeerError = String(error.message || error);
+    status.textContent = window.genesisPeerError;
+  }
+</script>
