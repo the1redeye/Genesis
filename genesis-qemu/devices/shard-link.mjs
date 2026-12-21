@@ -143,3 +143,33 @@ export async function pingChannel(channel) {
   await call(channel, Uint8Array.of(PING), 4000);
   return Math.max(0, Math.round(performance.now() - started));
 }
+
+export function createChannelStoragePeer({id, channel}) {
+  if (!id || !channel) throw Error('Browser storage peer needs an id and a data channel');
+  let up = true;
+  channel.binaryType = 'arraybuffer';
+  channel.addEventListener('close', () => { up = false; });
+  return {
+    id,
+    live() { return up && channel.readyState === 'open'; },
+    stop() { up = false; try { channel.close(); } catch {} },
+    async put(hash, bytes) {
+      if (!this.live()) throw Error('Storage provider offline');
+      if (!/^[0-9a-f]{64}$/.test(hash) || !(bytes instanceof Uint8Array) || !bytes.length) throw Error('Bad storage object');
+      const frame = new Uint8Array(33 + bytes.length);
+      frame[0] = PUT;
+      frame.set(hash.match(/../g).map(part => parseInt(part, 16)), 1);
+      frame.set(bytes, 33);
+      await call(channel, frame);
+    },
+    async get(hash) {
+      if (!this.live()) throw Error('Storage provider offline');
+      const frame = new Uint8Array(33);
+      frame[0] = GET;
+      frame.set(hash.match(/../g).map(part => parseInt(part, 16)), 1);
+      const reply = await call(channel, frame);
+      if (reply.length < 3) throw Error('Short storage object');
+      return reply.slice(2);
+    }
+  };
+}
