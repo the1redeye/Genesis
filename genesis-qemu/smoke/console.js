@@ -25,7 +25,7 @@
     const join = document.getElementById('join');
     if (join && report.stage === 'passed' && report.providerMode === 'standalone') {
       join.textContent = report.discoveryStarted
-        ? 'Guest is running on this device. A peer can join with the link on this page. No second device is required.'
+        ? 'Guest is running on this device. No second device is required. Peer join link: ' + (report.joinUrl || '')
         : (report.discoveryError || 'Guest is running on this device. Discovery starts only when a tracker is reachable.');
     }
     const ready = report.stage === 'running' || report.stage === 'passed';
