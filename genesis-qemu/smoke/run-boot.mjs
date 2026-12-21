@@ -83,7 +83,7 @@ try {
     report.peersRequired=false;
     report.discoveryStarted=false;
     report.guestRebooted=false;
-    window.genesisHardware=hardware;
+    window.genesisLocalHardware=hardware;
     window.genesisStartDiscovery=async(trackerUrl,key)=>{
       if(report.discoveryStarted)return report.collective;
       const {joinSwarm}=await import('/devices/swarm.mjs');
@@ -94,7 +94,9 @@ try {
         advertisement:{machineId:'local',region:'local',cpu:true,ram:true,storage:true,latencyMs:1,stability:1,physical:false}
       });
       report.discoveryStarted=true;
+      report.discoveryError='';
       report.collective=collective.snapshot();
+      display();
       window.genesisSwarm=swarm;
       window.genesisCollective=collective;
       // Enrollment continues in the background. Guest execution does not wait for it.
@@ -111,8 +113,31 @@ try {
             if(collective.snapshot().rejected.includes(id))continue;
             try{await collective.enroll(swarm,link,key);}catch{}
           }
+          for(const peer of collective.snapshot().enrolled){
+            const link=swarm.links().find(item=>item.advertisement?.machineId===peer.machineId);
+            if(!link||link.channel?.readyState==='closed'){
+              try{collective.drop(peer.machineId);}catch{}
+              continue;
+            }
+            if(collective.snapshot().hotAdds.some(item=>item.machineId===peer.machineId))continue;
+            try{
+              const {WIDTH}=await import('/genesis-ram/pages.mjs');
+              const shard=new Uint8Array(WIDTH);
+              const seed=new TextEncoder().encode(report.isoSha256||'genesis');
+              for(let i=0;i<shard.length;i++)shard[i]=seed[i%seed.length]^i;
+              const storageBytes=new TextEncoder().encode('genesis-standalone:'+ (report.isoSha256||''));
+              const cpuBytes=new TextEncoder().encode('genesis-cpu:'+String(report.heartbeatCount||0));
+              const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
+              await collective.hotAdd(swarm,peer.machineId,{
+                ramPage:shard,storageBytes,cpuBytes,
+                storageHash:await digest(storageBytes),
+                cpuHash:await digest(cpuBytes)
+              });
+            }catch(error){report.hotAddError=String(error?.message||error);}
+          }
           report.collective=collective.snapshot();
           report.operation=report.collective.mode;
+          report.collectiveKey=key;
           await new Promise(resolve=>setTimeout(resolve,300));
         }
       };
@@ -360,8 +385,34 @@ try {
       report.guestBootObserved=true;
       if(linuxMode)report.linuxBooted=true;
       if(localMode){
-        report.booted=true;report.stage='passed';display();
+        report.booted=true;report.stage='passed';
+        if(standaloneMode)report.standaloneBootWithoutPeers=report.discoveryStarted!==true;
+        display();
         if(!standaloneMode)break;
+        // Discovery starts only after the local guest is running, and it never
+        // blocks heartbeat sampling. A missing tracker leaves Genesis standalone.
+        if(!report.discoveryAttempted){
+          report.discoveryAttempted=true;
+          const key=params.get('key')||sessionStorage.getItem('genesis-collective-key')||[...crypto.getRandomValues(new Uint8Array(12))].map(b=>b.toString(16).padStart(2,'0')).join('');
+          sessionStorage.setItem('genesis-collective-key',key);
+          const tracker=params.get('tracker')||((location.protocol==='https:'?'wss://':'ws://')+location.host+'/tracker');
+          report.collectiveKey=key;
+          report.joinUrl=location.origin+'/devices/provider.html?machine=peer&region=remote&cpu=1&ram=1&storage=1&key='+encodeURIComponent(key)+'&tracker='+encodeURIComponent(tracker);
+          void (async()=>{
+            const reachable=await new Promise(resolve=>{
+              let socket;
+              const timer=setTimeout(()=>{try{socket?.close();}catch{} resolve(false);},1500);
+              try{
+                socket=new WebSocket(tracker);
+                socket.addEventListener('open',()=>{clearTimeout(timer);socket.close();resolve(true);});
+                socket.addEventListener('error',()=>{clearTimeout(timer);resolve(false);});
+              }catch{clearTimeout(timer);resolve(false);}
+            });
+            if(!reachable){report.discoveryError='No tracker is reachable. Genesis stays standalone.';display();return;}
+            try{await window.genesisStartDiscovery(tracker,key);}
+            catch(error){report.discoveryError=String(error?.message||error);display();}
+          })();
+        }
         // Keep sampling the guest heartbeat after standalone boot so later
         // discovery and hot-add can prove the same guest stayed alive.
         await new Promise(resolve=>setTimeout(resolve,200));

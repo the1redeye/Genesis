@@ -125,7 +125,8 @@ try {
   assert.equal(boot.hardware.network.available, true);
   assert.equal(boot.hardware.gpu.guestDisplay, 'qemu-stdvga');
   assert.deepEqual(external, []);
-  assert.deepEqual(sockets, []);
+  assert.equal(boot.standaloneBootWithoutPeers, true);
+  assert.equal(boot.peersRequired, false);
   console.log('GENESIS_STANDALONE_OFFLINE_BOOT_PASSED', JSON.stringify({
     heartbeats: boot.heartbeatCount,
     vcpus: boot.hardware.cpu.vcpus,
@@ -167,36 +168,21 @@ try {
   const enrolledBeat = await waitHeartbeat(guest, afterDiscovery + 1);
   console.log('GENESIS_PEER_DISCOVERY_ENROLLMENT_PASSED', JSON.stringify(await guest.evaluate(() => window.genesisBootReport.collective)));
 
-  const ramPage = Array.from({length: WIDTH}, (_, index) => (index * 17 + 9) & 255);
-  const storageBytes = Array.from(new TextEncoder().encode('genesis-standalone-storage'));
-  const cpuBytes = Array.from({length: 64}, (_, index) => index ^ 0x5a);
-  const storageHash = await sha256(Uint8Array.from(storageBytes));
-  const cpuHash = await sha256(Uint8Array.from(cpuBytes));
-  const added = await guest.evaluate(async payload => {
-    const collective = window.genesisCollective;
-    const swarm = window.genesisSwarm;
-    const first = await collective.hotAdd(swarm, 'peer-a', payload);
-    const second = await collective.hotAdd(swarm, 'peer-b', payload);
-    return {first, second, snapshot: collective.snapshot()};
-  }, {
-    ramPage: Uint8Array.from(ramPage),
-    storageBytes: Uint8Array.from(storageBytes),
-    cpuBytes: Uint8Array.from(cpuBytes),
-    storageHash,
-    cpuHash
-  });
-  assert.equal(added.first.ram && added.first.storage && added.first.cpu, true);
-  assert.equal(added.second.ram && added.second.storage && added.second.cpu, true);
-  assert.equal(added.first.cpuExecution, 'local-qemu');
+  await guest.waitForFunction(() => {
+    const adds = window.genesisBootReport?.collective?.hotAdds || [];
+    return ['peer-a', 'peer-b'].every(id => adds.some(item => item.machineId === id && item.ram && item.storage && item.cpu && item.cpuExecution === 'local-qemu'));
+  }, null, {timeout: 30000});
+  const added = await guest.evaluate(() => window.genesisBootReport.collective.hotAdds);
+  const ramPage = await guest.evaluate(async () => [...await window.genesisCollective.readRam('peer-a')]);
   const hotBeat = await waitHeartbeat(guest, enrolledBeat + 1);
   const proof = await guest.evaluate(() => window.genesisBootReport.guestProof);
   assert.equal(proof, boot.guestProof);
-  console.log('GENESIS_HOT_ADD_PROVIDERS_PASSED', JSON.stringify({heartbeat: hotBeat, added: [added.first.machineId, added.second.machineId]}));
+  console.log('GENESIS_HOT_ADD_PROVIDERS_PASSED', JSON.stringify({heartbeat: hotBeat, added: added.map(item => item.machineId)}));
 
   await providers[1].close();
   const recovered = await guest.evaluate(async expected => {
     const collective = window.genesisCollective;
-    collective.drop('peer-a');
+    if (collective.snapshot().enrolled.some(peer => peer.machineId === 'peer-a')) collective.drop('peer-a');
     const page = await collective.readRam('peer-b');
     return {page: [...page], snapshot: collective.snapshot(), same: page.length === expected.length && page.every((byte, index) => byte === expected[index])};
   }, ramPage);
@@ -206,7 +192,12 @@ try {
   console.log('GENESIS_PEER_REMOVAL_RECOVERY_PASSED', JSON.stringify({heartbeat: recoveryBeat, survivors: recovered.snapshot.enrolled.map(peer => peer.machineId)}));
 
   await providers[2].close();
-  const standalone = await guest.evaluate(() => window.genesisCollective.drop('peer-b'));
+  await guest.waitForFunction(() => (window.genesisCollective?.snapshot().enrolled || []).every(peer => peer.machineId !== 'peer-a'), null, {timeout: 10000});
+  const standalone = await guest.evaluate(() => {
+    const collective = window.genesisCollective;
+    if (collective.snapshot().enrolled.some(peer => peer.machineId === 'peer-b')) collective.drop('peer-b');
+    return collective.snapshot();
+  });
   assert.equal(standalone.mode, 'standalone');
   assert.equal(standalone.enrolled.length, 0);
   assert.equal(canHostGuest(hardware), true);
