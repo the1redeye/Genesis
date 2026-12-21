@@ -876,7 +876,7 @@ try {
       if(!proof.ready||proof.heartbeats<last||report.moduleExitCode!==undefined||report.mailboxFailures)
         throw Error('Managed guest exited or lost its heartbeat sequence');
       if(proof.heartbeats>last){last=proof.heartbeats;changed=performance.now();}
-      if(performance.now()-changed>60000)throw Error('Managed guest heartbeat stalled');
+      if(performance.now()-changed>60000)throw Error('Managed guest heartbeat stalled at '+last);
     }
   }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}
