@@ -107,11 +107,20 @@ export async function joinSwarm({trackerUrl, advertisement, infoHash, peerId = c
       peers.set(peerId, readAdvertisement(body));
     });
   }
+  const opening = new Set();
+  function ensureLinks() {
+    for (const peer of seen.values()) {
+      if (!peer?.peerId || peer.peerId === peerId || peers.has(peer.peerId) || opening.has(peer.peerId)) continue;
+      opening.add(peer.peerId);
+      void offer(peer.peerId).catch(() => {}).finally(() => opening.delete(peer.peerId));
+    }
+  }
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
     for (const peer of message.peers || []) {
       if (peer?.peerId && peer.peerId !== peerId) seen.set(peer.peerId, peer);
     }
+    ensureLinks();
     if (message.offer && message.peer_id) void connectOffer(message.peer_id, message.offer, message.offer_id);
     if (message.answer && message.offer_id && pending.has(message.offer_id)) {
       const pendingOffer = pending.get(message.offer_id);
