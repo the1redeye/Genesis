@@ -464,7 +464,7 @@ try {
           if(channel.fabricCommand&&!report.writebackStarted){
             report.writebackStarted=true;
             channel.bindFabricCommand(channel.fabricCommand);
-            Atomics.store(channel.fabricCommand,0,1);
+            channel.storeFabricCommand(0,1);
           }
         }
         if(standaloneMode){
@@ -599,10 +599,10 @@ try {
           channel.bindFabricCommand(channel.fabricCommand);
           channel.bindFabricCtrl(channel.fabricCtrl);
           report.booted=true;report.stage='running';report.guestRebooted=false;display();
-          const waitCommandClear=async command=>{
+            const waitCommandClear=async command=>{
             const until=performance.now()+8000;
             while(performance.now()<until){
-              if(Atomics.load(command,0)===0)return;
+              if(channel.fabricCommandCleared())return;
               // A CPU provider can start before its command listener is ready.
               // Rebroadcast the shared command buffer until that provider consumes it.
               channel.bindFabricCommand(command);
@@ -614,10 +614,10 @@ try {
             async dropRamCache(){
               if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
               channel.bindFabricCommand(channel.fabricCommand);
-              Atomics.store(channel.fabricCommand,0,1);
+              channel.storeFabricCommand(0,1);
               await waitCommandClear(channel.fabricCommand);
               await new Promise(r=>setTimeout(r,1500));
-              Atomics.store(channel.fabricCommand,0,2);
+              channel.storeFabricCommand(0,2);
               await waitCommandClear(channel.fabricCommand);
               report.ramCacheDropped=true;display();
             },
@@ -640,8 +640,8 @@ try {
               const loss=cpuFabric.fabric.lose('cpu-peer-0');
               report.cpuLost=loss.lost;report.cpuOwnerAfterLoss=loss.owner;report.cpuReplicasAfterLoss=loss.replicas;
               Atomics.store(liveChannel.fabricCtrl,0,1);
-              Atomics.store(liveChannel.fabricCommand,1,1);
-              Atomics.store(liveChannel.fabricCommand,0,5);
+              liveChannel.storeFabricCommand(1,1);
+              liveChannel.storeFabricCommand(0,5);
               const until=performance.now()+15000;
               while(performance.now()<until){
                 const live=liveChannel.readFabricCounters();
@@ -715,11 +715,11 @@ try {
             const channel=await import('/genesis-ram/qemu-mailbox.mjs');
             if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
             report.fabricDiag={...channel.fabricDiag};
-            Atomics.store(channel.fabricCommand,0,1);
+            channel.storeFabricCommand(0,1);
             await new Promise(r=>setTimeout(r,1500));
             const fillsBeforeDrop=report.ramProviderFills||0;
             const beatsBeforeDrop=proof.heartbeats;
-            Atomics.store(channel.fabricCommand,0,2);
+            channel.storeFabricCommand(0,2);
             report.ramCacheDropped=true;
             report.providerFillsBeforeDrop=fillsBeforeDrop;
             report.heartbeatBeforeRamDrop=beatsBeforeDrop;
@@ -766,8 +766,8 @@ try {
             report.recoveryMode='cpu-owner-transfer';
             report.cpuRestoreSkipped=true;
             Atomics.store(channel.fabricCtrl,0,1);
-            Atomics.store(channel.fabricCommand,1,1);
-            Atomics.store(channel.fabricCommand,0,5);
+            channel.storeFabricCommand(1,1);
+            channel.storeFabricCommand(0,5);
             display();
             continue;
           }
@@ -796,21 +796,22 @@ try {
             report.commitsBeforePostCpuWriteback=report.ramCommits||0;
             channel.bindFabricCommand(channel.fabricCommand);
             if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
-            Atomics.store(channel.fabricCommand,0,1);
+            channel.storeFabricCommand(0,1);
             const writebackUntil=performance.now()+20000;
-            while(performance.now()<writebackUntil&&Atomics.load(channel.fabricCommand,0)!==0){
+            while(performance.now()<writebackUntil&&!channel.fabricCommandCleared()){
               channel.bindFabricCommand(channel.fabricCommand);
+              channel.storeFabricCommand(0,1);
               await new Promise(r=>setTimeout(r,50));
             }
-            if(Atomics.load(channel.fabricCommand,0)!==0)
-              throw Error('Dirty RAM writeback was not consumed: '+Atomics.load(channel.fabricCommand,0));
+            if(!channel.fabricCommandCleared())
+              throw Error('Dirty RAM writeback was not consumed: 1');
             await new Promise(r=>setTimeout(r,1500));
             report.commitsAfterPostCpuWriteback=report.ramCommits||0;
             if(report.commitsAfterPostCpuWriteback<report.commitsBeforePostCpuWriteback)
               throw Error('RAM commits fell during post-failover writeback');
             report.providerFillsBeforePostCpuDrop=report.ramProviderFills||0;
             report.heartbeatBeforePostCpuDrop=proof.heartbeats;
-            Atomics.store(channel.fabricCommand,0,2);
+            channel.storeFabricCommand(0,2);
             report.postCpuRamDrop=true;
             report.recoveryMode='post-cpu-cache-drop';
             display();

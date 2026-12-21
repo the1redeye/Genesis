@@ -5,7 +5,9 @@ export function readLinuxProof(serial){
   const boots=lines.filter(l=>l.startsWith('GENESIS_LINUX_USERSPACE_OK'));
   const beats=lines.filter(l=>l.startsWith('GENESIS_LINUX_HEARTBEAT'));
   const match=boots[0]?.match(/^GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=(\S+)$/);
-  const sequence=beats.map(l=>Number(l.match(/^GENESIS_LINUX_HEARTBEAT sequence=(\d+)$/)?.[1]));
+  // A kernel console message can land on the same serial line after a complete
+  // heartbeat. The sequence number still has to be present and contiguous.
+  const sequence=beats.map(l=>Number(l.match(/^GENESIS_LINUX_HEARTBEAT sequence=(\d+)(?!\d)/)?.[1]));
   const invalid=lines.some(l=>l.startsWith('GENESIS_LINUX_PROBE_FAILED'))||
     boots.length>1||(boots.length===1&&!match)||(!match&&sequence.length>0)||
     sequence.some((n,i)=>!Number.isSafeInteger(n)||n!==i+1)||
