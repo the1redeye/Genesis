@@ -603,6 +603,9 @@ try {
             const until=performance.now()+8000;
             while(performance.now()<until){
               if(Atomics.load(command,0)===0)return;
+              // A CPU provider can start before its command listener is ready.
+              // Rebroadcast the shared command buffer until that provider consumes it.
+              channel.bindFabricCommand(command);
               await new Promise(r=>setTimeout(r,50));
             }
             throw Error('Genesis fabric command was not consumed');
@@ -791,10 +794,14 @@ try {
             const live=channel.readFabricCounters();
             report.dirtyBeforePostCpuWriteback=live?.dirty??null;
             report.commitsBeforePostCpuWriteback=report.ramCommits||0;
+            channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
             Atomics.store(channel.fabricCommand,0,1);
             const writebackUntil=performance.now()+20000;
-            while(performance.now()<writebackUntil&&Atomics.load(channel.fabricCommand,0)!==0)
+            while(performance.now()<writebackUntil&&Atomics.load(channel.fabricCommand,0)!==0){
+              channel.bindFabricCommand(channel.fabricCommand);
               await new Promise(r=>setTimeout(r,50));
+            }
             if(Atomics.load(channel.fabricCommand,0)!==0)
               throw Error('Dirty RAM writeback was not consumed: '+Atomics.load(channel.fabricCommand,0));
             await new Promise(r=>setTimeout(r,1500));
