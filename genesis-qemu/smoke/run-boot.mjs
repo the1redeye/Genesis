@@ -883,7 +883,12 @@ try {
       if(!proof.ready||proof.heartbeats<last||report.moduleExitCode!==undefined||report.mailboxFailures)
         throw Error('Managed guest exited or lost its heartbeat sequence');
       if(proof.heartbeats>last){last=proof.heartbeats;changed=performance.now();}
-      if(performance.now()-changed>60000)throw Error('Managed guest heartbeat stalled at '+last);
+      if(performance.now()-changed>60000){
+        let serialBytes=-1,cpuBytes=-1;
+        try{serialBytes=mod.FS.readFile('/genesis-debug.log').length;}catch{}
+        try{cpuBytes=mod.FS.readFile('/genesis-local-cpu.log').length;}catch{}
+        throw Error('Managed guest heartbeat stalled at '+last+' serialBytes='+serialBytes+' cpuBytes='+cpuBytes);
+      }
     }
   }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}

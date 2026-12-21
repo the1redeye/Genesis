@@ -81,10 +81,17 @@ const server=http.createServer(async(req,res)=>{
      voters=await createVoters('http://127.0.0.1:'+server.address().port);
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
    }
-   // A second guest browser must not throttle the already running guest.
-   // Headless Chromium otherwise slows background timers and workers, and the
-   // managed server can miss the heartbeat window while the client is still booting.
-   browser=await chromium.launch({headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
+   // A second guest browser must not freeze the already running guest.
+   // Headless Chromium can still throttle background wakeups and workers after
+   // the basic background-timer flags, and the managed server then misses the
+   // heartbeat window while the client is still booting.
+   browser=await chromium.launch({headless:true,args:[
+     '--disable-background-timer-throttling',
+     '--disable-renderer-backgrounding',
+     '--disable-backgrounding-occluded-windows',
+     '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+     '--disable-hang-monitor'
+   ]});
    const browserRamPages=[];
    if(browserRamMode){
      const {serveTracker}=await import('../devices/tracker.mjs');
@@ -314,6 +321,7 @@ const server=http.createServer(async(req,res)=>{
      });
      let last=0;
      while(!stopping){
+       await page.bringToFront();
        const sample=await page.evaluate(()=>{
          const r=window.genesisBootReport;
          return {hardware:r.hardware,bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
