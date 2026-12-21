@@ -242,8 +242,32 @@ try {
   mod=await createQEMU(options);
   report.moduleReady=true;display();
   const deadline=performance.now()+(writableMode?2400000:distributedMode?1200000:linuxMode?600000:180000);
-  let repairCompleted=false;
+  let repairCompleted=false,repairTask=null,repairStartedAt=0;
   const readGuest=()=>{try{return mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{return '';}};
+  const rtcConnectionState=()=>{
+    try{
+      return {
+        ram:rtcPool?.peers?.map(p=>p.connectionState?.()||p.stats)||report.ram?.rtc||null,
+        swap:swapPool?.peers?.map(p=>p.connectionState?.()||p.stats)||report.swap?.rtc||null,
+        capacityPending:report.capacity?.pendingSlots??null,
+        capacityRepaired:report.capacity?.repaired??null
+      };
+    }catch{return null;}
+  };
+  const logRepair=(extra={})=>{
+    let heartbeats=report.heartbeatCount??0;
+    try{if(linuxMode)heartbeats=readLinuxProof(readGuest()).heartbeats||heartbeats;}catch{}
+    const payload={
+      stage:report.stage,
+      heartbeats,
+      replicasAfterRepair:report.replicasAfterRepair,
+      repair:report.repairProgress||null,
+      outstanding:rtcConnectionState(),
+      ...extra
+    };
+    report.lastRepairLog=payload;
+    console.log('GENESIS_REPAIR_PROGRESS',JSON.stringify(payload));
+  };
   const linuxProof=debug=>{
     const proof=readLinuxProof(debug);
     if(proof.invalid)throw Error('Invalid or restarted Linux guest heartbeat');
@@ -269,16 +293,44 @@ try {
       if(linuxMode)report.linuxBooted=true;
       if(localMode){report.booted=true;report.stage='passed';break;}
       // Repair is deliberately delayed until userspace has booted on one replica.
+      // Drive it cooperatively so guest heartbeats keep advancing during the copy.
       if(!repairCompleted){
         requireStorageBootProof(report,mod.FS.readdir('/'),{socketMode});
-        if(linuxMode)report.heartbeatBeforeRepair=proof.heartbeats;
-        report.stage='repairing';display();
-        report.replicasAfterRepair=(await repairBoot(nodes,hash)).ready;
+        if(!repairTask){
+          if(linuxMode)report.heartbeatBeforeRepair=proof.heartbeats;
+          report.stage='repairing';repairStartedAt=performance.now();display();
+          repairTask=repairBoot(nodes,hash,{
+            onProgress:progress=>{
+              report.repairProgress={...progress,elapsedMs:Math.round(performance.now()-repairStartedAt)};
+              logRepair();
+            }
+          }).then(result=>{
+            report.repairProgress={...(report.repairProgress||{}),phase:'awaiting-sample',elapsedMs:Math.round(performance.now()-repairStartedAt)};
+            return result;
+          });
+        }
+        const settled=await Promise.race([
+          repairTask.then(result=>({done:true,result})),
+          new Promise(resolve=>setTimeout(()=>resolve({done:false}),50))
+        ]);
+        if(!settled.done){
+          report.repairProgress={...(report.repairProgress||{}),phase:'copying',
+            elapsedMs:Math.round(performance.now()-repairStartedAt),heartbeats:proof?.heartbeats||0};
+          if(!report.lastRepairLog||performance.now()-(report.lastRepairLogAt||0)>2000){
+            report.lastRepairLogAt=performance.now();logRepair({waiting:true});
+          }
+          display();
+          continue;
+        }
+        report.replicasAfterRepair=settled.result.ready;
         if(report.stage==='failed')break;
         if(report.replicasAfterRepair!==3)throw Error('ISO replica rebuild failed');
         repairCompleted=true;
         report.stage='qemu-running';
+        logRepair({repairComplete:true});
         if(linuxMode){
+          // Yield once more so the guest can emit heartbeats after the copy storm.
+          await new Promise(r=>setTimeout(r,0));
           // Sample after repair returns; require new heartbeats beyond that sample.
           report.heartbeatAtRepairCompletion=linuxProof(readGuest()).heartbeats;
           display();

@@ -1,24 +1,26 @@
 # Genesis status
 
-Verified on 2026-12-20. Times below are America/Denver.
+Verified on 2026-12-21. Times below are America/Denver.
 
 ## GitHub acceptance
 
 Checkpoint tag `checkpoint-c7ee01e-ad97` points at `c7ee01e`. The earlier tag `checkpoint-18502eb-ad97` is unchanged.
-`main` was not modified. QEMU was not rebuilt for the recovery proof.
+`main` was not modified.
 
-`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed on the existing local runtime.
-After CPU failover, dirty pages were committed, the local cache was dropped, provider fills rose from 35761 to 36086, and the Linux heartbeat advanced from 126 to 139 without a reboot.
-`GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
+Build 77 failed OpenStack because an RTC peer closed mid RAM phase-0 write (`rejectAll` / `RTC peer closed`). The provider used to hard-close when busy exceeded 16, and the client had no reconnect path for unexpected drops.
+Build 78 failed OpenStack after ISO replica repair returned at heartbeat 25: post-repair heartbeats never cleared `requireRepairHeartbeat`, so the writable probe stayed at `boot` until the 40-minute deadline. Capacity and swap recovery still passed on that run.
 
-`node devices/test-discovery.mjs` announced peers on a WebTorrent-compatible tracker, kept the announce alive for a newcomer, exchanged CPU, RAM, storage, latency, and stability over direct WebRTC, and placed the active CPU beside the hot RAM and storage with replicas in two regions.
-Same-host peers stayed non-physical.
+Fixes now in tree:
+- RTC peers auto-reconnect, retain provider shard maps, and replay outstanding requests.
+- Provider busy replies with an error frame instead of tearing down the channel.
+- ISO `repairBoot` yields during the copy and runs cooperatively with guest heartbeats.
+- `GENESIS_REPAIR_PROGRESS` logs repair phase, heartbeats, outstanding RTC state, and capacity pending slots.
+- Laptop/iPhone join URLs use `?machine=laptop|iphone&physical=1`; `devices/test-physical-failover.mjs` waits for that pair.
 
-`node smoke/browser-test.cjs --linux-iso --socket-peers --browser-ram` booted the same Linux guest with guest RAM held by seven browser providers. Two of those providers were removed. The guest heartbeat continued, and after CPU failover the dirty pages were committed and refilled. `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED` with fills from 35844 to 57282 and heartbeat from 180 to 182. Those browser providers ran on this host, so they are not laptop or iPhone proof.
+Three consecutive full acceptance greens are still required. Physical peer failover without a guest reboot is not proven yet.
 
-A public join page is available for a laptop or iPhone browser at `https://tariff-devon-inform-details.trycloudflare.com/devices/provider.html`. No foreign device announced, so real-peer failover is not proven.
-
-Build 77, run `50705246484`, failed on `2638b92` in the OpenStack step. The guest had already booted, recovered swap, and reached heartbeat 26. The RAM probe then stopped because an RTC peer closed. That commit changed only `STATUS.md`. Build 76 passed the same OpenStack step on the same hardware code. This run is being repeated once.
+`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed earlier on the local runtime with `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
+Same-host browser RAM failover still passes and stays non-physical.
 
 Build 76, run `50698890960`, passed every acceptance step on `0be134b`. Discovery and browser RAM failover passed. The distributed Linux boot printed `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`: commits rose from 24406 to 24675, provider fills rose from 35743 to 36240, and the heartbeat advanced from 118 to 130 without a reboot. The pair test printed `GENESIS_VM_TO_VM_HTTP_PASSED`. The Cloudflare Pages ZIP was retained as artifact `genesis-bz8-pages`.
 

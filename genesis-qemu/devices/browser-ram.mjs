@@ -32,5 +32,15 @@ export async function connectBrowserRam(swarm, {pageCount = 64, need = 5, timeou
   }
   if (chosen.length < 5) throw Error('RAM fabric needs five providers');
   const memory = createPhysicalMemory(chosen.slice(0, 5), pageCount);
-  return {memory, peers: chosen, placement, physicalNetworkPeers: false};
+  // Only distinct physical advertisements count. Same-host browsers stay false.
+  const physicalPeers = links
+    .filter(link => chosen.some(peer => peer.id === link.advertisement.machineId))
+    .filter(link => link.advertisement.physical === true);
+  return {
+    memory,
+    peers: chosen,
+    placement,
+    physicalNetworkPeers: physicalPeers.length >= 2,
+    physicalPeers: physicalPeers.map(link => link.advertisement.machineId)
+  };
 }

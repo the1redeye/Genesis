@@ -77,5 +77,46 @@ const server=http.createServer((req,res)=>{
       console.log('GENESIS_RTC_SWAP_PREFLIGHT_PASSED',JSON.stringify(swap.capacity));
       await pool.close();await client.close();
     }
+    // Unexpected channel drop must reconnect and reassign retained shards.
+    {
+      const client=await browser.newPage();
+      pool=await installPool(browser,client,origin);
+      await client.goto(origin+'/genesis-rtc/peer.html');
+      await client.evaluate(async()=>{
+        const {connectPool}=await import('./transport.mjs');
+        const {sha256}=await import('/genesis-storage/disk.mjs');
+        const {WIDTH}=await import('/genesis-ram/pages.mjs');
+        const ids=await window.rtcIds();
+        const pool=await connectPool(ids,window.rtcSignal,window.rtcDrop);
+        window.__rtcPool=pool;
+        const peer=pool.peers[0];
+        const bytes=crypto.getRandomValues(new Uint8Array(WIDTH));
+        const hash=await sha256(bytes);
+        await peer.put(hash,bytes);
+        window.__shard={hash,bytes};
+      });
+      const reconnect=await client.evaluate(async()=>{
+        const peer=window.__rtcPool.peers[0];
+        const {hash,bytes}=window.__shard;
+        // Drop the local wire while the provider page keeps retained shards.
+        peer.dropChannel();
+        const until=performance.now()+10000;
+        while(peer.stats.reconnects<1&&performance.now()<until)await new Promise(r=>setTimeout(r,50));
+        if(peer.stats.reconnects<1)throw Error('reconnect did not complete: '+JSON.stringify(peer.connectionState()));
+        const got=await peer.get(hash);
+        return {
+          reconnects:peer.stats.reconnects,
+          outstanding:peer.connectionState().outstanding,
+          state:peer.connectionState().state,
+          same:got.length===bytes.length&&got.every((b,i)=>b===bytes[i])
+        };
+      });
+      assert.ok(reconnect.reconnects>=1,'expected automatic RTC reconnect');
+      assert.equal(reconnect.same,true);
+      assert.equal(reconnect.state,'open');
+      assert.equal(unexpected,0);
+      console.log('GENESIS_RTC_RECONNECT_PASSED',JSON.stringify(reconnect));
+      await pool.close();await client.close();
+    }
   }finally{await pool?.close();await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
