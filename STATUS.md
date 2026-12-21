@@ -18,6 +18,8 @@ Same-host peers stayed non-physical.
 
 A public join page is available for a laptop or iPhone browser at `https://tariff-devon-inform-details.trycloudflare.com/devices/provider.html`. No foreign device announced, so real-peer failover is not proven.
 
+Build 77, run `50705246484`, failed on `2638b92` in the OpenStack step. The guest had already booted, recovered swap, and reached heartbeat 26. The RAM probe then stopped because an RTC peer closed. That commit changed only `STATUS.md`. Build 76 passed the same OpenStack step on the same hardware code. This run is being repeated once.
+
 Build 76, run `50698890960`, passed every acceptance step on `0be134b`. Discovery and browser RAM failover passed. The distributed Linux boot printed `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`: commits rose from 24406 to 24675, provider fills rose from 35743 to 36240, and the heartbeat advanced from 118 to 130 without a reboot. The pair test printed `GENESIS_VM_TO_VM_HTTP_PASSED`. The Cloudflare Pages ZIP was retained as artifact `genesis-bz8-pages`.
 
 Build 75, run `50695799850`, failed on `c7ee01e` in the WebRTC RAM preflight after that preflight had already printed `GENESIS_RTC_RAM_PASSED`. The same preflight passed locally four times. The later Build 76 passed that step.
