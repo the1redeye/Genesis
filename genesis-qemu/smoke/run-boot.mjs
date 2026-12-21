@@ -13,9 +13,10 @@ const interactiveMode=params.get('interactive')==='1';
 const linuxMode=params.get('guest')==='linux'||writableMode||distributedMode;
 const fixtureBase=writableMode?'/fixtures-writable/':'/fixtures/';
 const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
-const socketMode=mode==='socket',localMode=mode==='local-control';
+const standaloneMode=mode==='standalone';
+const socketMode=mode==='socket',localMode=mode==='local-control'||standaloneMode;
 const marker='GENESIS_V146_BOOTED\n';
-const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,ramBackend:'local-qemu',cpuBackend:'local-qemu-tcg',peerKind:'simulated-workers',guestSwapIsPhysicalRam:false,recoveryMode:'none',providerMode:localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
+const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,ramBackend:'local-qemu',cpuBackend:'local-qemu-tcg',peerKind:'simulated-workers',guestSwapIsPhysicalRam:false,recoveryMode:'none',providerMode:standaloneMode?'standalone':localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
 Object.assign(report,{guestMode:linuxMode?'linux':'bios',guestBootObserved:false,readBytes:0,readBytesAfterLoss:0,heartbeatBeforeRepair:null,heartbeatAtRepairCompletion:null,heartbeatAfterRepair:null});
 window.genesisBootReport=report;
 const status=document.querySelector('#status');
@@ -57,6 +58,73 @@ try {
   // The committed image hash must remain in scope until replica repair finishes.
   const hash=await digest(bytes);
   report.isoBytes=bytes.length;report.isoSha256=hash;
+  if(standaloneMode){
+    // Local inventory is required to boot. A missing inventory endpoint falls
+    // back to the browser's own view of this device. Discovery is not started here.
+    let hardware=null;
+    try{
+      const inventory=await fetch('/local-hardware');
+      if(inventory.ok)hardware=await inventory.json();
+    }catch{}
+    if(!hardware){
+      hardware={
+        source:'local-device',provider:'local',
+        cpu:{vcpus:navigator.hardwareConcurrency||1,model:'browser'},
+        ram:{bytes:(navigator.deviceMemory||1)*1024*1024*1024,freeBytes:(navigator.deviceMemory||1)*1024*1024*1024},
+        storage:{bytes:0,freeBytes:1},
+        gpu:{available:false,adapters:[],guestDisplay:'qemu-stdvga'},
+        network:{interfaces:[],externalInterfaces:0,available:typeof navigator.onLine==='boolean'}
+      };
+    }
+    if(!(hardware.cpu?.vcpus>=1)||!(hardware.ram?.bytes>=256*1024*1024))
+      throw Error('Local device cannot host the guest VM');
+    report.hardware=hardware;
+    report.operation='standalone';
+    report.peersRequired=false;
+    report.discoveryStarted=false;
+    report.guestRebooted=false;
+    window.genesisHardware=hardware;
+    window.genesisStartDiscovery=async(trackerUrl,key)=>{
+      if(report.discoveryStarted)return report.collective;
+      const {joinSwarm}=await import('/devices/swarm.mjs');
+      const {createCollective}=await import('/devices/collective.mjs');
+      const collective=createCollective({machineId:'local',key,hardware});
+      const swarm=await joinSwarm({
+        trackerUrl,intervalMs:1000,enrollKey:key,
+        advertisement:{machineId:'local',region:'local',cpu:true,ram:true,storage:true,latencyMs:1,stability:1,physical:false}
+      });
+      report.discoveryStarted=true;
+      report.collective=collective.snapshot();
+      window.genesisSwarm=swarm;
+      window.genesisCollective=collective;
+      // Enrollment continues in the background. Guest execution does not wait for it.
+      const watch=async()=>{
+        while(window.genesisSwarm===swarm){
+          for(const peer of swarm.seen()){
+            if(!swarm.links().some(link=>link.peerId===peer.peerId)){
+              try{await swarm.openPeer(peer.peerId);}catch{}
+            }
+          }
+          for(const link of swarm.links()){
+            const id=link.advertisement?.machineId;
+            if(!id||id==='local'||collective.snapshot().enrolled.some(peer=>peer.machineId===id))continue;
+            if(collective.snapshot().rejected.includes(id))continue;
+            try{await collective.enroll(swarm,link,key);}catch{}
+          }
+          report.collective=collective.snapshot();
+          report.operation=report.collective.mode;
+          await new Promise(resolve=>setTimeout(resolve,300));
+        }
+      };
+      void watch();
+      return report.collective;
+    };
+    if(params.get('tracker')&&params.get('key')){
+      void window.genesisStartDiscovery(params.get('tracker'),params.get('key')).catch(error=>{
+        report.discoveryError=String(error?.message||error);
+      });
+    }
+  }
   if(linuxMode){
     const r=await fetch(fixtureBase+'genesis-linux.json');
     if(!r.ok)throw Error('Missing Linux ISO manifest');
@@ -291,7 +359,14 @@ try {
     if(linuxMode?proof.ready:debug.includes(marker)){
       report.guestBootObserved=true;
       if(linuxMode)report.linuxBooted=true;
-      if(localMode){report.booted=true;report.stage='passed';break;}
+      if(localMode){
+        report.booted=true;report.stage='passed';display();
+        if(!standaloneMode)break;
+        // Keep sampling the guest heartbeat after standalone boot so later
+        // discovery and hot-add can prove the same guest stayed alive.
+        await new Promise(resolve=>setTimeout(resolve,200));
+        continue;
+      }
       // Repair is deliberately delayed until userspace has booted on one replica.
       // Drive it cooperatively so guest heartbeats keep advancing during the copy.
       if(!repairCompleted){

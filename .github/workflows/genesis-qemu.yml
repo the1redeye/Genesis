@@ -139,6 +139,9 @@ jobs:
         id: linux_control
         if: always() && steps.compile.outcome == 'success' && steps.browser_setup.outcome == 'success' && steps.linux_fixture.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --local-control
+      - name: Boot standalone Linux on local hardware and hot-add peers after startup
+        if: always() && steps.linux_control.outcome == 'success'
+        run: NODE_PATH="$PWD/node_modules" node devices/test-standalone.mjs
       - name: Boot Linux PID 1 on surviving provider and repair while the guest stays alive
         if: always() && steps.linux_control.outcome == 'success'
         run: node smoke/browser-test.cjs --linux-iso --socket-peers

@@ -13,6 +13,7 @@ p{color:#b2c6d0} pre{white-space:pre-wrap;background:#122633;padding:12px;border
 <a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram&amp;interactive=1">Open the Linux console</a>
 <a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram">Run the distributed acceptance boot</a>
 <a href="/smoke/index.html?guest=linux&amp;providers=local-control">Boot local ISO control</a>
+<a href="/smoke/index.html?guest=linux&amp;providers=standalone">Boot standalone on this device</a>
 <p>The console shows the Linux terminal, guest heartbeat, CPU provider block counts, RAM fills and commits, and storage reads. Use it to disconnect and replace the simulated providers. A static phone page owns the guest in that tab. Closing the tab stops that guest. A separate viewer can close and reopen only when a host owner keeps the guest running.</p>
 <p>This package still boots with simulated providers on the phone. Remote RAM providers can be selected with <code>remote=1</code> and a coordinator URL, but an HTTPS page cannot call plain HTTP providers, and CPU execution stays on the device running QEMU until another device runs a QEMU provider.</p>
 <pre id="note">Requires HTTPS and COOP/COEP. iPhone Safari needs a cross-origin-isolated context.</pre>

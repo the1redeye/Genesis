@@ -19,6 +19,8 @@ Fixes now in tree:
 
 Three consecutive full acceptance greens are still required. Physical peer failover without a guest reboot is not proven yet.
 
+Standalone local boot is covered by `node devices/test-standalone.mjs`. The guest boots from local assets with no tracker, then discovery starts, authenticated peers are hot-added, and the same guest returns to standalone operation after those peers leave. Same-host peers in that test are not physical devices.
+
 Physical join (America/Denver, tunnel live):
 - laptop: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=laptop&physical=1&region=west`
 - iPhone: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=iphone&physical=1&region=east`
