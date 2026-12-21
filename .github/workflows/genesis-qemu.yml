@@ -20,6 +20,7 @@ on:
       - 'genesis-storage/provider.mjs'
       - 'genesis-storage/qemu/**'
       - '.github/workflows/genesis-qemu.yml'
+      - '.github/workflows/ubuntu-archives.sh'
   workflow_dispatch:
 
 permissions:
@@ -35,6 +36,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Keep package install on Ubuntu archives
+        run: bash .github/workflows/ubuntu-archives.sh
       - name: Install native writable fixture tools
         run: |
           sudo apt-get update
@@ -56,6 +59,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Keep package install on Ubuntu archives
+        run: bash ../.github/workflows/ubuntu-archives.sh
       - name: Run Genesis bridge regression checks
         run: |
           bash native-test/run.sh
