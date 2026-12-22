@@ -1,61 +1,150 @@
 #!/usr/bin/env node
 /**
- * COOP/COEP static server for Genesis smoke/pages (default :8788).
+ * COOP/COEP static server for Genesis phone UI + smoke console (default :8788).
+ * Routes match genesis-qemu/smoke/browser-test.cjs so links and boot scripts resolve.
  */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
+const qemuRoot = path.join(repoRoot, 'genesis-qemu');
+const output = path.join(qemuRoot, 'build-output');
 const port = Number(process.env.GENESIS_PREVIEW_PORT || 8788);
 const host = process.env.GENESIS_PREVIEW_HOST || '127.0.0.1';
 
-const roots = [
-  { urlPrefix: '/smoke/', dir: path.join(repoRoot, 'genesis-qemu', 'smoke') },
-  { urlPrefix: '/pages/', dir: path.join(repoRoot, 'genesis-qemu', 'pages') },
-  { urlPrefix: '/build-output/', dir: path.join(repoRoot, 'genesis-qemu', 'build-output') },
-  { urlPrefix: '/', dir: path.join(repoRoot, 'genesis-qemu', 'pages') },
-];
+const types = {
+  '.html': 'text/html; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.iso': 'application/octet-stream',
+  '.json': 'application/json',
+  '.css': 'text/css; charset=utf-8',
+};
 
-function send(res, code, body, type = 'text/plain') {
-  res.writeHead(code, {
-    'Content-Type': type,
-    'Cross-Origin-Opener-Policy': 'same-origin',
-    'Cross-Origin-Embedder-Policy': 'require-corp',
-    'Cross-Origin-Resource-Policy': 'same-origin',
-  });
-  res.end(body);
+const mappings = {
+  '/genesis-net/': path.join(repoRoot, 'genesis-net'),
+  '/genesis-rtc/': path.join(repoRoot, 'genesis-rtc'),
+  '/genesis-ram/': path.join(repoRoot, 'genesis-ram'),
+  '/genesis-cpu/': path.join(repoRoot, 'genesis-cpu'),
+  '/genesis-control/': path.join(repoRoot, 'genesis-control'),
+  '/genesis-storage/': path.join(repoRoot, 'genesis-storage'),
+  '/smoke/': path.join(qemuRoot, 'smoke'),
+  '/pages/': path.join(qemuRoot, 'pages'),
+  '/qemu/': path.join(output, 'qemu-web'),
+  '/fixtures/': path.join(output, 'smoke'),
+  '/fixtures-writable/': path.join(output, 'writable'),
+};
+
+function vendorFiles() {
+  const req = createRequire(path.join(qemuRoot, 'package.json'));
+  return {
+    '/vendor/xterm.js': req.resolve('xterm'),
+    '/vendor/xterm-pty.js': req.resolve('xterm-pty'),
+    '/vendor/xterm.css': path.join(qemuRoot, 'node_modules/xterm/css/xterm.css'),
+  };
+}
+
+function isoHeaders(res, ext) {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Cache-Control', 'no-store');
+  if (ext) res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+}
+
+function readiness() {
+  const qemuJs = path.join(output, 'qemu-web', 'out.js');
+  const iso = path.join(output, 'smoke', 'genesis-linux.iso');
+  let vendorOk = false;
+  try {
+    const v = vendorFiles();
+    vendorOk = Object.values(v).every((f) => fs.existsSync(f));
+  } catch {
+    vendorOk = false;
+  }
+  const qemuOk = fs.existsSync(qemuJs);
+  const fixturesOk = fs.existsSync(iso);
+  const smokeReady = vendorOk && qemuOk && fixturesOk;
+  return {
+    smokeReady,
+    vendorOk,
+    qemuOk,
+    fixturesOk,
+    qemuJs,
+    iso,
+    hint: smokeReady
+      ? 'Open a green link; wait for Stage=running before hardware buttons unlock.'
+      : !vendorOk
+        ? 'Run: cd genesis-qemu && npm.cmd install --no-save playwright xterm xterm-pty (or Setup-Genesis.bat)'
+        : !qemuOk || !fixturesOk
+          ? 'QEMU WASM not built yet. Git Bash: cd genesis-qemu && bash build-qemu.sh (Docker, large build on D:)'
+          : null,
+  };
+}
+
+function sendJson(res, code, body) {
+  isoHeaders(res, '.json');
+  res.writeHead(code);
+  res.end(JSON.stringify(body, null, 2));
+}
+
+function resolvePath(pathname) {
+  if (pathname === '/' || pathname === '') {
+    return path.join(qemuRoot, 'pages', 'index.html');
+  }
+  let vendors;
+  try {
+    vendors = vendorFiles();
+  } catch {
+    vendors = {};
+  }
+  if (Object.hasOwn(vendors, pathname)) {
+    const file = vendors[pathname];
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) return file;
+    return null;
+  }
+  const prefix = Object.keys(mappings)
+    .sort((a, b) => b.length - a.length)
+    .find((p) => pathname.startsWith(p));
+  if (!prefix) return null;
+  const base = mappings[prefix];
+  const file = path.resolve(base, pathname.slice(prefix.length));
+  const baseWithSep = base.endsWith(path.sep) ? base : base + path.sep;
+  if (!file.startsWith(baseWithSep) && file !== base) return null;
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
+  return file;
 }
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${host}`);
-  for (const { urlPrefix, dir } of roots) {
-    if (urlPrefix !== '/' && !url.pathname.startsWith(urlPrefix)) continue;
-    const rel = urlPrefix === '/' ? url.pathname : url.pathname.slice(urlPrefix.length);
-    const safe = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-    const file = path.join(dir, safe === '/' || safe === '' ? 'index.html' : safe);
-    if (!file.startsWith(dir)) return send(res, 403, 'Forbidden');
-    fs.stat(file, (err, st) => {
-      if (err || !st.isFile()) {
-        if (urlPrefix === '/' && url.pathname === '/') {
-          const index = path.join(repoRoot, 'genesis-qemu', 'pages', 'index.html');
-          return fs.readFile(index, (e, data) =>
-            e ? send(res, 404, 'Not found') : send(res, 200, data, 'text/html'),
-          );
-        }
-        return send(res, 404, 'Not found');
-      }
-      const ext = path.extname(file);
-      const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
-      fs.readFile(file, (e, data) => (e ? send(res, 500, 'Error') : send(res, 200, data, types[ext] || 'application/octet-stream')));
-    });
+  const pathname = decodeURIComponent(url.pathname);
+
+  if (pathname === '/genesis-preview-status.json' && req.method === 'GET') {
+    return sendJson(res, 200, readiness());
+  }
+
+  const file = resolvePath(pathname);
+  if (!file) {
+    isoHeaders(res);
+    res.writeHead(404);
+    res.end('not found');
     return;
   }
-  send(res, 404, 'Not found');
+
+  isoHeaders(res, path.extname(file));
+  const st = fs.statSync(file);
+  res.setHeader('Content-Length', st.size);
+  fs.createReadStream(file).pipe(res);
 });
 
 server.listen(port, host, () => {
+  const r = readiness();
   console.log(`GENESIS_PREVIEW_LISTENING http://${host}:${port}/`);
+  console.log(`  Also try: http://127.0.0.1:${port}/`);
+  if (!r.smokeReady) console.warn('GENESIS_PREVIEW_INCOMPLETE:', r.hint);
 });

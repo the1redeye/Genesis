@@ -15,5 +15,21 @@ p{color:#b2c6d0} pre{white-space:pre-wrap;background:#122633;padding:12px;border
 <a href="/smoke/index.html?guest=linux&amp;providers=local-control">Boot local ISO control</a>
 <p>The console shows the Linux terminal, guest heartbeat, CPU provider block counts, RAM fills and commits, and storage reads. Use it to disconnect and replace the simulated providers. A static phone page owns the guest in that tab. Closing the tab stops that guest. A separate viewer can close and reopen only when a host owner keeps the guest running.</p>
 <p>This package still boots with simulated providers on the phone. Remote RAM providers can be selected with <code>remote=1</code> and a coordinator URL, but an HTTPS page cannot call plain HTTP providers, and CPU execution stays on the device running QEMU until another device runs a QEMU provider.</p>
-<pre id="note">Requires HTTPS and COOP/COEP. iPhone Safari needs a cross-origin-isolated context.</pre>
+<pre id="note">Checking preview server...</pre>
+<script type="module">
+const note = document.getElementById('note');
+try {
+  const r = await fetch('/genesis-preview-status.json').then(x => x.json());
+  if (r.smokeReady) {
+    note.textContent = 'Ready. Click a green link above. On the console page, buttons stay grey until Stage shows running (Linux boot can take several minutes).';
+  } else {
+    note.textContent = 'Partial setup:\n' + JSON.stringify({ vendor: r.vendorOk, qemuWasm: r.qemuOk, linuxIso: r.fixturesOk }, null, 2) + '\n\n' + (r.hint || '');
+  }
+} catch (e) {
+  note.textContent = 'Could not read /genesis-preview-status.json — keep Start-Preview.bat open and use http://127.0.0.1:8788/ (not a file:// page).';
+}
+document.querySelectorAll('a[href^="/smoke"]').forEach(a => {
+  a.addEventListener('click', () => { note.textContent = 'Opening console… boot is slow; expand Diagnostic JSON if Stage stays at start.'; });
+});
+</script>
 </html>
