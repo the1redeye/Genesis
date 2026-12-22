@@ -36,7 +36,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $GenesisRoot '.git'))) {
 }
 
 Set-Location -LiteralPath $GenesisRoot
-. .\.cursor\setup-genesis-env.ps1
+$setupPs1 = Join-Path $GenesisRoot '.cursor\setup-genesis-env.ps1'
+if (-not (Test-Path -LiteralPath $setupPs1)) {
+  throw "Missing $setupPs1 — run: git pull origin genesis-v146-build  (or main); Windows scripts ship on main and merged genesis-v146-build."
+}
+. $setupPs1
 
 Require-Command git
 Require-Command node
