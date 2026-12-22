@@ -48,7 +48,7 @@ echo "GENESIS_LINUX_USERSPACE_OK arch=$arch pid=$$ kernel=$kernel"
 counter=0
 while :; do
   counter=$((counter+1))
-  echo "GENESIS_LINUX_HEARTBEAT sequence=$counter"
+  printf '\nGENESIS_LINUX_HEARTBEAT sequence=%s\n' "$counter"
   /bin/busybox sleep 1
 done
 SH

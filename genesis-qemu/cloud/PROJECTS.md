@@ -1,6 +1,6 @@
 # Local projects
 
-One runtime manages one local project. The host issues distinct owner and reader tokens. GET /v1/project returns the active identity, role, instance limit and usage. Use the returned service.headers or service.readerHeaders for native requests. The compute adapter uses X-Auth-Token. Never log either credential. The instance limit defaults to two for the existing two-slot lab. Actual pool capacity and fleet constraints still apply.
+One runtime manages one local project. The host issues distinct owner and reader tokens. GET /v1/project returns the active identity, role, instance limit and usage. Use the returned service.headers or service.readerHeaders for native requests. The optional compute adapter uses X-Auth-Token and is not required to manage a project. Never log either credential. The instance limit defaults to two for the existing two-slot lab. Actual pool capacity and fleet constraints still apply.
 
 Run node genesis-qemu/cloud/test-project.cjs and node genesis-qemu/cloud/test-service.cjs from the repository root. These use simulated workers. They do not prove Linux failover or Keystone integration.
 

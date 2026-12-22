@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {listen}=require('./service.cjs');
+const {report}=require('./pair-diag.cjs');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
   const service=await listen();
@@ -13,12 +14,18 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
   }
   async function until(test,timeout=60000){
     const end=Date.now()+timeout;
+    let sampled=0;
     do{
       const fleet=await call();
       assert.ok(fleet.state!=='ERROR'&&!fleet.instances.some(vm=>vm?.state==='ERROR'),JSON.stringify(fleet));
       if(test(fleet))return fleet;
+      if(Date.now()-sampled>=5000){
+        report('fleet',process.pid,{guest:fleet.instances.map(vm=>vm&&{state:vm.state,heartbeat:vm.heartbeat,bootId:vm.bootId})});
+        sampled=Date.now();
+      }
       await wait(500);
     }while(Date.now()<end);
+    report('fleet-timeout',process.pid,{full:true,frozen:true,guest:await call().catch(e=>({error:String(e)}))});
     throw Error(JSON.stringify(await call()));
   }
   async function open(){
@@ -27,8 +34,15 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     return viewer;
   }
   try{
-    browser=await chromium.launch({headless:true});
+    browser=await chromium.launch({headless:true,args:[
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+      '--disable-hang-monitor'
+    ]});
     const first=await open();
+    await first.bringToFront();
     await first.click('#create');
     await until(f=>f.instances[0]?.state==='BUILD');
     await call('/client','POST',409);
@@ -36,6 +50,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     const initial=(await until(f=>f.canAdd,2520000)).instances[0];
     console.log('GENESIS_PAIR_BOOT server',initial.bootId,initial.heartbeat);
     const second=await open();
+    await second.bringToFront();
     await second.click('#add');
     await until(f=>f.instances[1]?.state==='BUILD');
     await second.close();
@@ -85,4 +100,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
     await browser?.close();
     await service.close();
   }
-})().catch(e=>{console.error(e);process.exitCode=1;});
+})().catch(e=>{
+  try{report('pair-failure',process.pid,{full:true,frozen:true,networkError:/route|HTTP|fetch|WebRTC|Private/i.test(String(e))});}catch{}
+  console.error(e);process.exitCode=1;
+});

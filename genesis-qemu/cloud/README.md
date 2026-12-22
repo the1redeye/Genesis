@@ -1,5 +1,7 @@
 # Genesis local instance service
 
+This branch already contains the Pages ZIP and remote-hardware recovery work from the earlier development line. Native `/v1` management does not require OpenStack.
+
 The service owns up to two volatile Linux instances. Start it from the genesis-qemu
 directory with Node 22 after following the repository's QEMU build workflow
 through preparation and native verification of the writable Linux fixture.
@@ -28,8 +30,10 @@ stops the service and both owners.
 
 Use the printed origin and send the link fragment as a bearer token.
 The service keeps one record per slot. It accepts one fixed
-profile and rejects extra fields. The [OpenStackClient adapter](../../genesis-openstack/README.md) shares
-the primary instance slot and exposes a limited Compute API at /v2.1.
+profile and rejects extra fields. The native `/v1` API is the required
+management interface. An optional [OpenStackClient adapter](../../genesis-openstack/README.md) can share
+the primary instance slot at `/v2.1`, but Genesis does not need OpenStack to
+boot, provision, network, or recover a guest.
 
 | Request | Result |
 | --- | --- |
@@ -51,8 +55,12 @@ There is no persistent scheduling, external network interface in the guest, owne
 failover or multi-tenant isolation.
 
 Run node cloud/test-service.cjs for lifecycle tests with a simulated owner.
-Run node cloud/test-linux.cjs for the full browser and guest test with the
-prepared fixture. This starts and discards its own temporary instance.
+Run node cloud/test-project.cjs and node cloud/test-native-without-adapter.cjs
+to check project isolation and native management when the optional Compute
+adapter is absent. Run node cloud/test-linux.cjs for the full browser and
+guest test with the prepared fixture. Run node cloud/test-native-management.cjs
+to boot a second real guest through `/v1` only. These start and discard their
+own temporary instances. OpenStackClient is not required.
 
 ## Guest web service
 

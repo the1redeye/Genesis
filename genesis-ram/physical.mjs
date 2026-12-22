@@ -163,6 +163,25 @@ export function createPhysicalMemory(initial, pageCount) {
         return table.size;
       });
     },
+    replaceOne(index, next) {
+      return serial(async () => {
+        must(Number.isInteger(index) && index >= 0 && index < peers.length, 'RAM provider index required');
+        must(next && typeof next.id === 'string' && !peers.some(peer => peer.id === next.id && peer.live()), 'Replacement RAM provider required');
+        for (const n of table.keys()) {
+          const got = await collect(n);
+          must(got, 'Committed page disappeared');
+          const shards = encode(got.page);
+          await next.hold(n, shards[index]);
+          const back = await next.take(n);
+          must(back.length === WIDTH && back.every((byte, offset) => byte === shards[index][offset]), 'Replacement RAM shard mismatch');
+        }
+        peers[index]?.stop?.();
+        peers[index] = next;
+        stats.repairs++;
+        stats.replicas = peers.filter(peer => peer.live()).length;
+        return {replaced: index, pages: table.size, provider: next.id};
+      });
+    },
     committed() { return table.size; }
   };
 }

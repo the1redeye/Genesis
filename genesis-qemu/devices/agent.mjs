@@ -21,6 +21,7 @@ export function startAgent({role, token, bind = '127.0.0.1', port = 0, allowedOr
   const ram = new Map();
   const storage = new Map();
   let checkpoint = null;
+  let checkpointEpoch = 0;
   const server = http.createServer(async (req, res) => {
     const send = (code, body, type = 'application/json') => {
       res.writeHead(code, {'Content-Type': type, 'Cache-Control': 'no-store'});
@@ -30,7 +31,8 @@ export function startAgent({role, token, bind = '127.0.0.1', port = 0, allowedOr
       const origin = req.headers.origin;
       if (origin && allowedOrigin && origin === allowedOrigin) {
         res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-        res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+        res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-genesis-cpu-epoch');
+        res.setHeader('Access-Control-Expose-Headers', 'x-genesis-cpu-epoch');
         res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Vary', 'Origin');
@@ -82,11 +84,17 @@ export function startAgent({role, token, bind = '127.0.0.1', port = 0, allowedOr
       if (role === 'cpu' && req.url === '/v1/cpu/checkpoint') {
         if (req.method === 'PUT') {
           if (body.length < 1 || body.length > 65536) return send(400, JSON.stringify({error: 'Bad checkpoint'}));
+          const epochHeader = req.headers['x-genesis-cpu-epoch'];
+          const nextEpoch = epochHeader == null || epochHeader === '' ? checkpointEpoch + 1 : Number(epochHeader);
+          if (!Number.isSafeInteger(nextEpoch) || nextEpoch < 1) return send(400, JSON.stringify({error: 'Bad CPU epoch'}));
           checkpoint = Buffer.from(body);
+          checkpointEpoch = nextEpoch;
+          res.setHeader('X-Genesis-CPU-Epoch', String(checkpointEpoch));
           return send(204, '');
         }
         if (req.method === 'GET') {
           if (!checkpoint) return send(404, JSON.stringify({error: 'No checkpoint'}));
+          res.setHeader('X-Genesis-CPU-Epoch', String(checkpointEpoch));
           return send(200, checkpoint, 'application/octet-stream');
         }
       }

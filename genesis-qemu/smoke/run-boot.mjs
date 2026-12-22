@@ -13,9 +13,10 @@ const interactiveMode=params.get('interactive')==='1';
 const linuxMode=params.get('guest')==='linux'||writableMode||distributedMode;
 const fixtureBase=writableMode?'/fixtures-writable/':'/fixtures/';
 const fixtureName=linuxMode?'genesis-linux.iso':'probe.iso';
+const standaloneMode=mode==='standalone';
 const socketMode=mode==='socket',localMode=mode==='local-control';
 const marker='GENESIS_V146_BOOTED\n';
-const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,ramBackend:'local-qemu',cpuBackend:'local-qemu-tcg',peerKind:'simulated-workers',guestSwapIsPhysicalRam:false,recoveryMode:'none',providerMode:localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
+const report={stage:'start',booted:false,mailboxRequests:0,mailboxFailures:0,reads:0,readsAfterLoss:0,readProviderIds:[],replicasBefore:0,replicasAfterLoss:null,replicasAfterRepair:null,errors:[],cpuRamDistributed:false,linuxBooted:false,ramBackend:'local-qemu',cpuBackend:'local-qemu-tcg',peerKind:'simulated-workers',guestSwapIsPhysicalRam:false,recoveryMode:'none',providerMode:standaloneMode?'standalone':localMode?'local-control':socketMode?'socket-processes':'in-process',terminatedProviderPids:[],readProvidersAfterLoss:[]};
 Object.assign(report,{guestMode:linuxMode?'linux':'bios',guestBootObserved:false,readBytes:0,readBytesAfterLoss:0,heartbeatBeforeRepair:null,heartbeatAtRepairCompletion:null,heartbeatAfterRepair:null});
 window.genesisBootReport=report;
 const status=document.querySelector('#status');
@@ -57,6 +58,90 @@ try {
   // The committed image hash must remain in scope until replica repair finishes.
   const hash=await digest(bytes);
   report.isoBytes=bytes.length;report.isoSha256=hash;
+  if(standaloneMode){
+    // Local inventory is required to boot. A missing inventory endpoint falls
+    // back to the browser's own view of this device. Discovery is not started here.
+    let hardware=null;
+    try{
+      const inventory=await fetch('/local-hardware');
+      if(inventory.ok)hardware=await inventory.json();
+    }catch{}
+    if(!hardware){
+      hardware={
+        source:'local-device',provider:'local',
+        cpu:{vcpus:navigator.hardwareConcurrency||1,model:'browser'},
+        ram:{bytes:(navigator.deviceMemory||1)*1024*1024*1024,freeBytes:(navigator.deviceMemory||1)*1024*1024*1024},
+        storage:{bytes:0,freeBytes:1},
+        gpu:{available:false,adapters:[],guestDisplay:'qemu-stdvga'},
+        network:{interfaces:[],externalInterfaces:0,available:typeof navigator.onLine==='boolean'}
+      };
+    }
+    if(!(hardware.cpu?.vcpus>=1)||!(hardware.ram?.bytes>=256*1024*1024))
+      throw Error('Local device cannot host the guest VM');
+    report.hardware=hardware;
+    report.operation='standalone';
+    report.peersRequired=false;
+    report.discoveryStarted=false;
+    report.guestRebooted=false;
+    window.genesisLocalHardware=hardware;
+    window.genesisStartDiscovery=async(trackerUrl,key)=>{
+      if(report.discoveryStarted)return report.collective;
+      const {joinSwarm}=await import('/devices/swarm.mjs');
+      const {createCollective}=await import('/devices/collective.mjs');
+      const collective=createCollective({machineId:'local',key,hardware});
+      const swarm=await joinSwarm({
+        trackerUrl,intervalMs:1000,enrollKey:key,
+        advertisement:{machineId:'local',region:'local',cpu:true,ram:true,storage:true,latencyMs:1,stability:1,physical:false}
+      });
+      report.discoveryStarted=true;
+      report.discoveryError='';
+      report.collective=collective.snapshot();
+      display();
+      window.genesisSwarm=swarm;
+      window.genesisCollective=collective;
+      // Enrollment continues in the background. Guest execution does not wait for it.
+      const watch=async()=>{
+        while(window.genesisSwarm===swarm){
+          for(const peer of swarm.seen()){
+            if(!swarm.links().some(link=>link.peerId===peer.peerId)){
+              try{await swarm.openPeer(peer.peerId);}catch{}
+            }
+          }
+          for(const link of swarm.links()){
+            const id=link.advertisement?.machineId;
+            if(!id||id==='local'||collective.snapshot().enrolled.some(peer=>peer.machineId===id))continue;
+            if(collective.snapshot().rejected.includes(id))continue;
+            try{await collective.enroll(swarm,link,key);}catch{}
+          }
+          for(const peer of collective.snapshot().enrolled){
+            const link=swarm.links().find(item=>item.advertisement?.machineId===peer.machineId);
+            if(!link||link.channel?.readyState==='closed'){
+              try{await window.genesisDetachProvider?.(peer.machineId);}catch(error){report.hotAddError=String(error?.message||error);}
+              try{collective.drop(peer.machineId);}catch{}
+              continue;
+            }
+            if((report.hotAdded||[]).length)continue;
+            if(report.hotAddBusy)continue;
+            report.hotAddBusy=true;
+            try{await window.genesisAttachProvider(peer.machineId,swarm);}
+            catch(error){report.hotAddError=String(error?.message||error);}
+            finally{report.hotAddBusy=false;}
+          }
+          report.collective=collective.snapshot();
+          report.operation=report.collective.mode;
+          report.collectiveKey=key;
+          await new Promise(resolve=>setTimeout(resolve,300));
+        }
+      };
+      void watch();
+      return report.collective;
+    };
+    if(params.get('tracker')&&params.get('key')){
+      void window.genesisStartDiscovery(params.get('tracker'),params.get('key')).catch(error=>{
+        report.discoveryError=String(error?.message||error);
+      });
+    }
+  }
   if(linuxMode){
     const r=await fetch(fixtureBase+'genesis-linux.json');
     if(!r.ok)throw Error('Missing Linux ISO manifest');
@@ -111,7 +196,7 @@ try {
         const reply=await media.pread(offset,length);
         report.reads++;report.readBytes+=reply.length;
         if(failedAlready){report.readsAfterLoss++;report.readBytesAfterLoss+=reply.length;}
-        if(!lossPromise){
+        if(!standaloneMode&&!lossPromise){
           lossPromise=(async()=>{
             if(socketMode){
               const killed=await fetch('/test-peer-failure',{method:'POST',headers:{'X-Genesis-Test-Control':controlToken}});
@@ -169,7 +254,7 @@ try {
     locateFile:(name)=>'/qemu/'+name,
     mainScriptUrlOrBlob:location.origin+'/qemu/out.js',
     preRun:[mod=>{mod.FS.mkdir('/rom');for(const [name,data] of roms)mod.FS.writeFile('/rom/'+name,data);if(localMode)mod.FS.writeFile('/'+fixtureName,bytes);
-      if(distributedMode)mod.FS.writeFile('/genesis-fabric.cfg','ram='+ramMailbox.token+'\ncpu='+cpuMailbox.token+'\npages=65536\n');}],
+      if(distributedMode||standaloneMode)mod.FS.writeFile('/genesis-fabric.cfg','ram='+ramMailbox.token+'\ncpu='+cpuMailbox.token+'\npages=65536\n');}],
     print:s=>console.log('QEMU:',redact(s)),
     printErr:s=>console.warn('QEMU:',redact(s)),
     onExit:code=>{report.moduleExitCode=code;diagnostics();if(!report.booted)fail('QEMU exited before guest proof: '+code);},
@@ -190,11 +275,108 @@ try {
       report.ram.rtc=rtcPool.stats;
     }else if(writableMode)ramProbe=liveProbe(await window.ramEndpoints(),window.loseRamPeers,report);
   }
+  if(standaloneMode){
+    if(writableMode)throw Error('Standalone boot uses the local Linux ISO');
+    const {startPhysicalRamFabric,createGenesisRamMailbox,installGenesisRamWorkerBridge}=await import('/genesis-ram/qemu-mailbox.mjs');
+    const {startCpuFabric,createGenesisCpuMailbox,installGenesisCpuWorkerBridge}=await import('/genesis-cpu/qemu-mailbox.mjs');
+    ramFabric=startPhysicalRamFabric(65536);
+    cpuFabric=startCpuFabric();
+    ramMailbox=createGenesisRamMailbox(ramFabric.memory,report);
+    cpuMailbox=createGenesisCpuMailbox(cpuFabric.fabric,report);
+    restoreRamBridge=installGenesisRamWorkerBridge();
+    restoreCpuBridge=installGenesisCpuWorkerBridge();
+    report.ramBackend='genesis-provider-cache';
+    report.cpuBackend='provider-executed-tcg';
+    report.peerKind='local-device';
+    report.localProvider=true;
+    report.cpuExecutionHost='local-device';
+    report.physicalNetworkPeers=false;
+    window.genesisAttachProvider=async(machineId,swarm)=>{
+      const link=swarm.links().find(item=>item.advertisement?.machineId===machineId);
+      if(!link)throw Error('Provider link missing');
+      const ramChannel=await swarm.openRam(link.peerId);
+      const {createChannelMemoryPeer,createChannelStoragePeer}=await import('/devices/shard-link.mjs');
+      const memoryPeer=createChannelMemoryPeer({id:machineId,channel:ramChannel});
+      const ram=await ramFabric.memory.replaceOne(4,memoryPeer);
+      const storageChannel=await swarm.openStorage(link.peerId);
+      const storagePeer=createChannelStoragePeer({id:machineId,channel:storageChannel});
+      const checkpoint=cpuFabric.fabric.epoch()?await cpuFabric.fabric.restore():null;
+      const cpuPeer={
+        id:'cpu-peer-3',machineId,up:true,
+        live(){return this.up&&storageChannel.readyState==='open';},
+        stop(){this.up=false;},
+        async commit(epoch,bytes){
+          const hash=await digest(bytes);
+          await storagePeer.put(hash,bytes);
+          this.epochValue=epoch;this.hash=hash;this.bytes=bytes.length;
+        },
+        async latest(){
+          const bytes=await storagePeer.get(this.hash);
+          return {epoch:this.epochValue,bytes};
+        },
+        epoch(){return this.epochValue||0;}
+      };
+      const cpu=await cpuFabric.fabric.adopt(cpuPeer,'cpu-peer-2');
+      if(checkpoint){
+        const stored=await cpuPeer.latest();
+        if(stored.epoch!==checkpoint.epoch||stored.bytes.length!==checkpoint.bytes.length)
+          throw Error('Hot-added CPU provider did not keep the checkpoint');
+      }
+      const isoChunk=bytes.subarray(0,Math.min(bytes.length,12288));
+      const isoHash=await digest(isoChunk);
+      await storagePeer.put(isoHash,isoChunk);
+      const isoBack=await storagePeer.get(isoHash);
+      if(isoBack.length!==isoChunk.length||isoBack.some((byte,index)=>byte!==isoChunk[index]))
+        throw Error('Hot-added storage provider did not return the boot media chunk');
+      const attached={
+        machineId,
+        ramPages:ram.pages,
+        ramProvider:ram.provider,
+        cpuProvider:cpu.provider,
+        cpuEpoch:cpu.epoch,
+        cpuCheckpointBytes:checkpoint?checkpoint.bytes.length:0,
+        storageBytes:isoBack.length,
+        storageReads:1
+      };
+      report.hotAdded=(report.hotAdded||[]).filter(item=>item.machineId!==machineId).concat(attached);
+      report.remoteRamPages=ram.pages;
+      report.remoteCpuEpoch=cpu.epoch;
+      report.remoteStorageReads=(report.remoteStorageReads||0)+1;
+      display();
+      return attached;
+    };
+    window.genesisDetachProvider=async machineId=>{
+      if(!(report.hotAdded||[]).some(item=>item.machineId===machineId))return null;
+      const {createMemoryPeer}=await import('/genesis-ram/physical.mjs');
+      const {createCpuPeer}=await import('/genesis-cpu/fabric.mjs');
+      const ram=await ramFabric.memory.replaceOne(4,createMemoryPeer('ram-peer-6'));
+      const cpu=await cpuFabric.fabric.adopt(createCpuPeer('cpu-peer-2'),'cpu-peer-3');
+      report.hotAdded=(report.hotAdded||[]).filter(item=>item.machineId!==machineId);
+      report.localProviderRestored={machineId,ramPages:ram.pages,cpuEpoch:cpu.epoch,owner:cpu.owner};
+      display();
+      return report.localProviderRestored;
+    };
+  }
   if(distributedMode){
     if(localMode||writableMode)throw Error('Distributed CPU/RAM acceptance uses the Linux ISO storage path');
     const {startPhysicalRamFabric,createGenesisRamMailbox,installGenesisRamWorkerBridge}=await import('/genesis-ram/qemu-mailbox.mjs');
     const {startCpuFabric,createGenesisCpuMailbox,installGenesisCpuWorkerBridge}=await import('/genesis-cpu/qemu-mailbox.mjs');
-    if(params.get('remote')==='1'){
+    if(params.get('browserRam')==='1'){
+      const tracker=params.get('tracker');
+      if(!tracker)throw Error('Browser RAM needs a tracker URL');
+      const {joinSwarm}=await import('/devices/swarm.mjs');
+      const {connectBrowserRam}=await import('/devices/browser-ram.mjs');
+      const swarm=await joinSwarm({
+        trackerUrl:tracker,intervalMs:4000,
+        advertisement:{machineId:'linux-host',region:'west',cpu:true,ram:false,storage:false,latencyMs:1,stability:1,physical:false}
+      });
+      ramFabric=await connectBrowserRam(swarm,{pageCount:65536,need:7,timeoutMs:30000});
+      ramFabric.swarm=swarm;
+      report.peerKind='browser-webrtc-providers';
+      report.physicalNetworkPeers=false;
+      report.browserRamPlacement=ramFabric.placement;
+      report.cpuExecutionHost='local-qemu-provider';
+    }else if(params.get('remote')==='1'){
       const coordinator=params.get('coordinator');
       const enrollToken=params.get('enrollToken');
       const providerToken=params.get('providerToken');
@@ -226,9 +408,33 @@ try {
   if(params.get('managed')==='1')report.hardware=receipt(params,options.arguments);
   mod=await createQEMU(options);
   report.moduleReady=true;display();
-  const deadline=performance.now()+(writableMode?2400000:distributedMode?1200000:linuxMode?600000:180000);
-  let repairCompleted=false;
+  const deadline=performance.now()+(writableMode?2400000:distributedMode||standaloneMode?1200000:linuxMode?600000:180000);
+  let repairCompleted=false,repairTask=null,repairStartedAt=0;
   const readGuest=()=>{try{return mod.FS.readFile('/genesis-debug.log',{encoding:'utf8'});}catch{return '';}};
+  const rtcConnectionState=()=>{
+    try{
+      return {
+        ram:rtcPool?.peers?.map(p=>p.connectionState?.()||p.stats)||report.ram?.rtc||null,
+        swap:swapPool?.peers?.map(p=>p.connectionState?.()||p.stats)||report.swap?.rtc||null,
+        capacityPending:report.capacity?.pendingSlots??null,
+        capacityRepaired:report.capacity?.repaired??null
+      };
+    }catch{return null;}
+  };
+  const logRepair=(extra={})=>{
+    let heartbeats=report.heartbeatCount??0;
+    try{if(linuxMode)heartbeats=readLinuxProof(readGuest()).heartbeats||heartbeats;}catch{}
+    const payload={
+      stage:report.stage,
+      heartbeats,
+      replicasAfterRepair:report.replicasAfterRepair,
+      repair:report.repairProgress||null,
+      outstanding:rtcConnectionState(),
+      ...extra
+    };
+    report.lastRepairLog=payload;
+    console.log('GENESIS_REPAIR_PROGRESS',JSON.stringify(payload));
+  };
   const linuxProof=debug=>{
     const proof=readLinuxProof(debug);
     if(proof.invalid)throw Error('Invalid or restarted Linux guest heartbeat');
@@ -237,7 +443,11 @@ try {
     report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
     report.guestProof=proof.marker||'';
     report.serialTail=debug.slice(-4096);
-    try{report.localCpuTail=mod.FS.readFile('/genesis-local-cpu.log',{encoding:'utf8'}).slice(-4000);}catch{report.localCpuTail='';}
+    try{
+      const cpuLog=mod.FS.readFile('/genesis-local-cpu.log');
+      report.localCpuBytes=cpuLog.length;
+      report.localCpuTail=(typeof cpuLog==='string'?cpuLog:new TextDecoder().decode(cpuLog)).slice(-4000);
+    }catch{report.localCpuTail='';report.localCpuBytes=-1;}
     return proof;
   };
   while(performance.now()<deadline && report.stage!=='failed'){
@@ -246,24 +456,134 @@ try {
       try{terminal.write(debug.slice(serialShown).replace(/\n/g,'\r\n'));}catch{}
       serialShown=debug.length;
     }
+    try{report.localCpuBytes=mod.FS.readFile('/genesis-local-cpu.log').length;}catch{report.localCpuBytes=-1;}
     const proof=linuxMode?linuxProof(debug):null;
     if(!linuxMode)report.guestProof=debug.slice(-512);
     diagnostics();
     if(linuxMode?proof.ready:debug.includes(marker)){
       report.guestBootObserved=true;
       if(linuxMode)report.linuxBooted=true;
-      if(localMode){report.booted=true;report.stage='passed';break;}
+      if(standaloneMode){
+        if(proof.ready&&!(report.ramCommits>0)){
+          const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+          if(channel.fabricCommand&&!report.writebackStarted){
+            report.writebackStarted=true;
+            channel.bindFabricCommand(channel.fabricCommand);
+            channel.storeFabricCommand(0,1);
+          }
+        }
+        if(standaloneMode){
+          const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+          report.liveDiag=channel.readFabricCounters();
+        }
+        const fabricReady=(report.reads>0)&&(report.ramFills||0)>0&&(report.ramCommits||0)>0&&(report.cpuGrants||0)>0;
+        if(!proof.ready||!fabricReady){
+          display();
+          await new Promise(resolve=>setTimeout(resolve,200));
+          continue;
+        }
+        report.booted=true;report.stage='passed';
+        report.standaloneBootWithoutPeers=report.discoveryStarted!==true;
+        report.cpuRamDistributed=true;
+        display();
+        if(!report.discoveryAttempted){
+          report.discoveryAttempted=true;
+          const key=params.get('key')||sessionStorage.getItem('genesis-collective-key')||[...crypto.getRandomValues(new Uint8Array(12))].map(b=>b.toString(16).padStart(2,'0')).join('');
+          sessionStorage.setItem('genesis-collective-key',key);
+          const tracker=params.get('tracker')||((location.protocol==='https:'?'wss://':'ws://')+location.host+'/tracker');
+          report.collectiveKey=key;
+          report.joinUrl=location.origin+'/devices/provider.html?machine=peer&region=remote&cpu=1&ram=1&storage=1&key='+encodeURIComponent(key)+'&tracker='+encodeURIComponent(tracker);
+          void (async()=>{
+            const reachable=await new Promise(resolve=>{
+              let socket;
+              const timer=setTimeout(()=>{try{socket?.close();}catch{} resolve(false);},1500);
+              try{
+                socket=new WebSocket(tracker);
+                socket.addEventListener('open',()=>{clearTimeout(timer);socket.close();resolve(true);});
+                socket.addEventListener('error',()=>{clearTimeout(timer);resolve(false);});
+              }catch{clearTimeout(timer);resolve(false);}
+            });
+            if(!reachable){report.discoveryError='No tracker is reachable. Genesis stays standalone.';display();return;}
+            try{await window.genesisStartDiscovery(tracker,key);}
+            catch(error){report.discoveryError=String(error?.message||error);display();}
+          })();
+        }
+        await new Promise(resolve=>setTimeout(resolve,200));
+        continue;
+      }
+      if(localMode){
+        report.booted=true;report.stage='passed';
+        if(standaloneMode)report.standaloneBootWithoutPeers=report.discoveryStarted!==true;
+        display();
+        if(!standaloneMode)break;
+        // Discovery starts only after the local guest is running, and it never
+        // blocks heartbeat sampling. A missing tracker leaves Genesis standalone.
+        if(!report.discoveryAttempted){
+          report.discoveryAttempted=true;
+          const key=params.get('key')||sessionStorage.getItem('genesis-collective-key')||[...crypto.getRandomValues(new Uint8Array(12))].map(b=>b.toString(16).padStart(2,'0')).join('');
+          sessionStorage.setItem('genesis-collective-key',key);
+          const tracker=params.get('tracker')||((location.protocol==='https:'?'wss://':'ws://')+location.host+'/tracker');
+          report.collectiveKey=key;
+          report.joinUrl=location.origin+'/devices/provider.html?machine=peer&region=remote&cpu=1&ram=1&storage=1&key='+encodeURIComponent(key)+'&tracker='+encodeURIComponent(tracker);
+          void (async()=>{
+            const reachable=await new Promise(resolve=>{
+              let socket;
+              const timer=setTimeout(()=>{try{socket?.close();}catch{} resolve(false);},1500);
+              try{
+                socket=new WebSocket(tracker);
+                socket.addEventListener('open',()=>{clearTimeout(timer);socket.close();resolve(true);});
+                socket.addEventListener('error',()=>{clearTimeout(timer);resolve(false);});
+              }catch{clearTimeout(timer);resolve(false);}
+            });
+            if(!reachable){report.discoveryError='No tracker is reachable. Genesis stays standalone.';display();return;}
+            try{await window.genesisStartDiscovery(tracker,key);}
+            catch(error){report.discoveryError=String(error?.message||error);display();}
+          })();
+        }
+        // Keep sampling the guest heartbeat after standalone boot so later
+        // discovery and hot-add can prove the same guest stayed alive.
+        await new Promise(resolve=>setTimeout(resolve,200));
+        continue;
+      }
       // Repair is deliberately delayed until userspace has booted on one replica.
+      // Drive it cooperatively so guest heartbeats keep advancing during the copy.
       if(!repairCompleted){
         requireStorageBootProof(report,mod.FS.readdir('/'),{socketMode});
-        if(linuxMode)report.heartbeatBeforeRepair=proof.heartbeats;
-        report.stage='repairing';display();
-        report.replicasAfterRepair=(await repairBoot(nodes,hash)).ready;
+        if(!repairTask){
+          if(linuxMode)report.heartbeatBeforeRepair=proof.heartbeats;
+          report.stage='repairing';repairStartedAt=performance.now();display();
+          repairTask=repairBoot(nodes,hash,{
+            onProgress:progress=>{
+              report.repairProgress={...progress,elapsedMs:Math.round(performance.now()-repairStartedAt)};
+              logRepair();
+            }
+          }).then(result=>{
+            report.repairProgress={...(report.repairProgress||{}),phase:'awaiting-sample',elapsedMs:Math.round(performance.now()-repairStartedAt)};
+            return result;
+          });
+        }
+        const settled=await Promise.race([
+          repairTask.then(result=>({done:true,result})),
+          new Promise(resolve=>setTimeout(()=>resolve({done:false}),50))
+        ]);
+        if(!settled.done){
+          report.repairProgress={...(report.repairProgress||{}),phase:'copying',
+            elapsedMs:Math.round(performance.now()-repairStartedAt),heartbeats:proof?.heartbeats||0};
+          if(!report.lastRepairLog||performance.now()-(report.lastRepairLogAt||0)>2000){
+            report.lastRepairLogAt=performance.now();logRepair({waiting:true});
+          }
+          display();
+          continue;
+        }
+        report.replicasAfterRepair=settled.result.ready;
         if(report.stage==='failed')break;
         if(report.replicasAfterRepair!==3)throw Error('ISO replica rebuild failed');
         repairCompleted=true;
         report.stage='qemu-running';
+        logRepair({repairComplete:true});
         if(linuxMode){
+          // Yield once more so the guest can emit heartbeats after the copy storm.
+          await new Promise(r=>setTimeout(r,0));
           // Sample after repair returns; require new heartbeats beyond that sample.
           report.heartbeatAtRepairCompletion=linuxProof(readGuest()).heartbeats;
           display();
@@ -284,10 +604,13 @@ try {
           channel.bindFabricCommand(channel.fabricCommand);
           channel.bindFabricCtrl(channel.fabricCtrl);
           report.booted=true;report.stage='running';report.guestRebooted=false;display();
-          const waitCommandClear=async command=>{
+            const waitCommandClear=async command=>{
             const until=performance.now()+8000;
             while(performance.now()<until){
-              if(Atomics.load(command,0)===0)return;
+              if(channel.fabricCommandCleared())return;
+              // A CPU provider can start before its command listener is ready.
+              // Rebroadcast the shared command buffer until that provider consumes it.
+              channel.bindFabricCommand(command);
               await new Promise(r=>setTimeout(r,50));
             }
             throw Error('Genesis fabric command was not consumed');
@@ -296,10 +619,10 @@ try {
             async dropRamCache(){
               if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
               channel.bindFabricCommand(channel.fabricCommand);
-              Atomics.store(channel.fabricCommand,0,1);
+              channel.storeFabricCommand(0,1);
               await waitCommandClear(channel.fabricCommand);
               await new Promise(r=>setTimeout(r,1500));
-              Atomics.store(channel.fabricCommand,0,2);
+              channel.storeFabricCommand(0,2);
               await waitCommandClear(channel.fabricCommand);
               report.ramCacheDropped=true;display();
             },
@@ -322,8 +645,8 @@ try {
               const loss=cpuFabric.fabric.lose('cpu-peer-0');
               report.cpuLost=loss.lost;report.cpuOwnerAfterLoss=loss.owner;report.cpuReplicasAfterLoss=loss.replicas;
               Atomics.store(liveChannel.fabricCtrl,0,1);
-              Atomics.store(liveChannel.fabricCommand,1,1);
-              Atomics.store(liveChannel.fabricCommand,0,5);
+              liveChannel.storeFabricCommand(1,1);
+              liveChannel.storeFabricCommand(0,5);
               const until=performance.now()+15000;
               while(performance.now()<until){
                 const live=liveChannel.readFabricCounters();
@@ -341,7 +664,7 @@ try {
               display();
             },
             async replaceCpu(){
-              cpuFabric.fabric.replace(cpuFabric.peers[3]);
+              await cpuFabric.fabric.replace(cpuFabric.peers[3]);
               report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
               display();
             },
@@ -397,11 +720,11 @@ try {
             const channel=await import('/genesis-ram/qemu-mailbox.mjs');
             if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
             report.fabricDiag={...channel.fabricDiag};
-            Atomics.store(channel.fabricCommand,0,1);
+            channel.storeFabricCommand(0,1);
             await new Promise(r=>setTimeout(r,1500));
             const fillsBeforeDrop=report.ramProviderFills||0;
             const beatsBeforeDrop=proof.heartbeats;
-            Atomics.store(channel.fabricCommand,0,2);
+            channel.storeFabricCommand(0,2);
             report.ramCacheDropped=true;
             report.providerFillsBeforeDrop=fillsBeforeDrop;
             report.heartbeatBeforeRamDrop=beatsBeforeDrop;
@@ -448,8 +771,8 @@ try {
             report.recoveryMode='cpu-owner-transfer';
             report.cpuRestoreSkipped=true;
             Atomics.store(channel.fabricCtrl,0,1);
-            Atomics.store(channel.fabricCommand,1,1);
-            Atomics.store(channel.fabricCommand,0,5);
+            channel.storeFabricCommand(1,1);
+            channel.storeFabricCommand(0,5);
             display();
             continue;
           }
@@ -460,9 +783,61 @@ try {
                !live||live.runningOwner!==1||!(replacementTb>8)||live.providerTb0!==report.providerTbAtLoss)
               {display();console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'cpu-provider-exec',grants:report.cpuGrants||0,live,heartbeats:proof.heartbeats}));await new Promise(r=>setTimeout(r,200));continue;}
             report.providerTbAfterLoss=replacementTb;}
-          cpuFabric.fabric.replace(cpuFabric.peers[3]);
-          report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
-          if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
+          if(report.cpuReplicasAfterRepair!==3){
+            await cpuFabric.fabric.replace(cpuFabric.peers[3]);
+            report.cpuReplicasAfterRepair=cpuFabric.fabric.replicas();
+            if(report.cpuReplicasAfterRepair!==3)throw Error('CPU redundancy was not restored');
+          }
+          // After the replacement CPU is executing, write dirty cache pages
+          // back to the providers, drop the local cache, and require the same
+          // Linux heartbeat to resume from provider fills. No QEMU rebuild.
+          if(!report.postCpuRamDrop){
+            const channel=await import('/genesis-ram/qemu-mailbox.mjs');
+            if(!channel.fabricCommand)throw Error('Genesis fabric command channel missing');
+            channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
+            const live=channel.readFabricCounters();
+            report.dirtyBeforePostCpuWriteback=live?.dirty??null;
+            report.commitsBeforePostCpuWriteback=report.ramCommits||0;
+            channel.bindFabricCommand(channel.fabricCommand);
+            if(channel.fabricCtrl)channel.bindFabricCtrl(channel.fabricCtrl);
+            channel.storeFabricCommand(0,1);
+            const writebackUntil=performance.now()+20000;
+            while(performance.now()<writebackUntil&&!channel.fabricCommandCleared()){
+              channel.bindFabricCommand(channel.fabricCommand);
+              channel.storeFabricCommand(0,1);
+              await new Promise(r=>setTimeout(r,50));
+            }
+            if(!channel.fabricCommandCleared())
+              throw Error('Dirty RAM writeback was not consumed: 1');
+            await new Promise(r=>setTimeout(r,1500));
+            report.commitsAfterPostCpuWriteback=report.ramCommits||0;
+            if(report.commitsAfterPostCpuWriteback<report.commitsBeforePostCpuWriteback)
+              throw Error('RAM commits fell during post-failover writeback');
+            report.providerFillsBeforePostCpuDrop=report.ramProviderFills||0;
+            report.heartbeatBeforePostCpuDrop=proof.heartbeats;
+            channel.storeFabricCommand(0,2);
+            report.postCpuRamDrop=true;
+            report.recoveryMode='post-cpu-cache-drop';
+            display();
+            continue;
+          }
+          if((report.ramProviderFills||0)<=(report.providerFillsBeforePostCpuDrop||0)){
+            display();
+            console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'post-cpu-ram-refill',heartbeats:proof.heartbeats,providerFills:report.ramProviderFills||0,need:report.providerFillsBeforePostCpuDrop,commits:report.ramCommits||0}));
+            await new Promise(r=>setTimeout(r,200));
+            continue;
+          }
+          if(proof.heartbeats<report.heartbeatBeforePostCpuDrop+2){
+            display();
+            console.log('GENESIS_BOOT_WAIT',JSON.stringify({why:'post-cpu-heartbeat',heartbeats:proof.heartbeats,need:report.heartbeatBeforePostCpuDrop+2}));
+            await new Promise(r=>setTimeout(r,200));
+            continue;
+          }
+          if(proof.invalid||proof.heartbeats<report.heartbeatAtCpuLoss)
+            throw Error('Linux heartbeat restarted after CPU failover');
+          report.providerFillsAfterPostCpuDrop=report.ramProviderFills;
+          report.heartbeatAfterPostCpuDrop=proof.heartbeats;
           report.cpuRamDistributed=true;
           report.guestRebooted=false;
         }
@@ -514,7 +889,12 @@ try {
       if(!proof.ready||proof.heartbeats<last||report.moduleExitCode!==undefined||report.mailboxFailures)
         throw Error('Managed guest exited or lost its heartbeat sequence');
       if(proof.heartbeats>last){last=proof.heartbeats;changed=performance.now();}
-      if(performance.now()-changed>60000)throw Error('Managed guest heartbeat stalled');
+      if(performance.now()-changed>60000){
+        let serialBytes=-1,cpuBytes=-1;
+        try{serialBytes=mod.FS.readFile('/genesis-debug.log').length;}catch{}
+        try{cpuBytes=mod.FS.readFile('/genesis-local-cpu.log').length;}catch{}
+        throw Error('Managed guest heartbeat stalled at '+last+' serialBytes='+serialBytes+' cpuBytes='+cpuBytes);
+      }
     }
   }
 } catch(e){diagnostics();fail(redact(e?.stack||e));}

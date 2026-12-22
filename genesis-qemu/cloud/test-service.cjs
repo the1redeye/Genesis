@@ -12,16 +12,22 @@ const {controller,profile,listen}=require('./service.cjs');
   });
   const service=await listen(manager);
   try{
-    const {image,flavor}=require('../../genesis-openstack/compute.cjs');
+    let adapter=null;
+    try{adapter=require('../../genesis-openstack/compute.cjs');}
+    catch(error){
+      if(error.code!=='MODULE_NOT_FOUND'||!String(error.message).includes('genesis-openstack/compute.cjs'))throw error;
+    }
     const compute=service.origin+'/v2.1/servers';
     const headers={'X-Auth-Token':service.url.split('#')[1]};
-    assert.equal((await fetch(compute)).status,401);
-    const create=fields=>fetch(compute,{method:'POST',headers,body:JSON.stringify({
-      server:{name:'local-test',imageRef:image.id,flavorRef:flavor.id,...fields}})});
-    for(const invalid of [{max_count:2},{imageRef:'unknown'},{flavorRef:'unknown'},
-      {networks:[{uuid:'other'}]},{block_device_mapping_v2:[{source_type:'volume'}]},
-      {user_data:'unsupported'}])assert.equal((await create(invalid)).status,400);
-    assert.equal(starts,0);
+    const create=adapter?fields=>fetch(compute,{method:'POST',headers,body:JSON.stringify({
+      server:{name:'local-test',imageRef:adapter.image.id,flavorRef:adapter.flavor.id,...fields}})}):null;
+    if(adapter){
+      assert.equal((await fetch(compute)).status,401);
+      for(const invalid of [{max_count:2},{imageRef:'unknown'},{flavorRef:'unknown'},
+        {networks:[{uuid:'other'}]},{block_device_mapping_v2:[{source_type:'volume'}]},
+        {user_data:'unsupported'}])assert.equal((await create(invalid)).status,400);
+      assert.equal(starts,0);
+    }
     const base=service.origin+'/v1/instances';
     const call=(method='GET',spec,id='')=>fetch(base+id,{method,headers:service.headers,body:JSON.stringify(spec)});
     assert.equal((await fetch(base)).status,401);
@@ -32,10 +38,12 @@ const {controller,profile,listen}=require('./service.cjs');
     assert.equal(starts,1);
     const vm=await (await call()).json();
     assert.equal(vm.state,'BUILD');
-    assert.equal((await create({})).status,409);
-    const shown=await (await fetch(compute+'/'+vm.id,{headers})).json();
-    assert.equal(shown.server.id,vm.id);
-    assert.equal(shown.server.status,'BUILD');
+    if(adapter){
+      assert.equal((await create({})).status,409);
+      const shown=await (await fetch(compute+'/'+vm.id,{headers})).json();
+      assert.equal(shown.server.id,vm.id);
+      assert.equal(shown.server.status,'BUILD');
+    }
     assert.equal((await call('DELETE',undefined,'/'+'0'.repeat(36))).status,404);
     const report={stage:'passed',heartbeat:8,kernel:'fixture',bootId:'first',replicas:3,verifiedMiB:272};
     child.emit('message',report);
@@ -49,12 +57,14 @@ const {controller,profile,listen}=require('./service.cjs');
     assert.equal((await call('DELETE',undefined,'/'+vm.id)).status,404);
     assert.equal((await call('DELETE',undefined,'/'+second.id)).status,200);
     assert.equal(manager.get().state,'STOPPED');
-    assert.equal((await fetch(compute+'/'+second.id,{headers})).status,404);
-    assert.equal((await create({})).status,202);
-    const third=manager.get();
-    assert.equal(third.name,'local-test');
-    assert.equal((await fetch(compute+'/'+third.id,{headers,method:'DELETE'})).status,204);
-    assert.equal(manager.get().state,'STOPPED');
+    if(adapter){
+      assert.equal((await fetch(compute+'/'+second.id,{headers})).status,404);
+      assert.equal((await create({})).status,202);
+      const third=manager.get();
+      assert.equal(third.name,'local-test');
+      assert.equal((await fetch(compute+'/'+third.id,{headers,method:'DELETE'})).status,204);
+      assert.equal(manager.get().state,'STOPPED');
+    }
     console.log('GENESIS_PROVISIONING_API_PASSED');
   }finally{await service.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
@@ -216,11 +226,18 @@ async function testPoolAdmission(){
     assert.equal(manager.get(vm.id).hardware,null);
     await manager.stop();
     const check=pool.cloud.reserve(size);
-    const {image,flavor}=require('../../genesis-openstack/compute.cjs');
-    const nova=await fetch(service.origin+'/v2.1/servers',{method:'POST',
-      headers:{'X-Auth-Token':service.url.split('#')[1]},
-      body:JSON.stringify({server:{name:'capacity',imageRef:image.id,flavorRef:flavor.id}})});
-    assert.equal(nova.status,503);
+    const denied=await fetch(service.origin+'/v1/instances',{method:'POST',
+      headers:service.headers,body:JSON.stringify(profile)});
+    assert.equal(denied.status,503);
+    try{
+      const {image,flavor}=require('../../genesis-openstack/compute.cjs');
+      const nova=await fetch(service.origin+'/v2.1/servers',{method:'POST',
+        headers:{'X-Auth-Token':service.url.split('#')[1]},
+        body:JSON.stringify({server:{name:'capacity',imageRef:image.id,flavorRef:flavor.id}})});
+      assert.equal(nova.status,503);
+    }catch(error){
+      if(error.code!=='MODULE_NOT_FOUND'||!String(error.message).includes('genesis-openstack/compute.cjs'))throw error;
+    }
     assert.equal(children.length,2);
     pool.cloud.release(check);
     console.log('GENESIS_POOL_ADMISSION_PASSED');
@@ -276,4 +293,43 @@ async function testLaunchSettings(){
   assert.equal(owner.get().hardware,null);
   console.log('GENESIS_LAUNCH_SETTINGS_PASSED');
 }
-testLaunchSettings().catch(e=>{console.error(e);process.exitCode=1;});
+testLaunchSettings().then(testPairPinning).catch(e=>{console.error(e);process.exitCode=1;});
+
+async function testPairPinning(){
+  const os=require('node:os');
+  const cp=require('node:child_process');
+  const key=require.resolve('./service.cjs');
+  const saved=require.cache[key],original=cp.fork;
+  const launches=[];
+  let realController;
+  try{
+    delete require.cache[key];
+    cp.fork=(path,args,options)=>{
+      launches.push({args,options});
+      const worker=new EventEmitter();
+      worker.send=m=>{assert.equal(m,'stop');worker.emit('close');};
+      worker.connected=true;
+      return worker;
+    };
+    realController=require('./service.cjs').controller;
+  }finally{
+    cp.fork=original;
+    require.cache[key]=saved;
+  }
+  const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
+  for(const slot of [0,1]){
+    const owner=realController(undefined,true,undefined,slot);
+    owner.create(profile);
+    const launched=launches.at(-1);
+    assert.ok(launched.args.includes('--pair'));
+    if(process.platform==='linux'&&cores>=4&&slot){
+      const {clientCpuList}=require('./service.cjs');
+      assert.equal(launched.options.execPath,'/usr/bin/taskset');
+      assert.deepEqual(launched.options.execArgv.slice(0,5),['-c',clientCpuList(),'/usr/bin/nice','-n','5']);
+    }else{
+      assert.equal(launched.options.execPath,undefined);
+    }
+    await owner.stop();
+  }
+  console.log('GENESIS_PAIR_PIN_SETTINGS_PASSED');
+}

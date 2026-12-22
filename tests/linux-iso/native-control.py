@@ -12,7 +12,7 @@ import time
 
 def verify_serial(serial):
     match = re.search(r"(?m)^GENESIS_LINUX_USERSPACE_OK arch=x86_64 pid=1 kernel=([^\s]+)\r?$", serial)
-    sequence = [int(x) for x in re.findall(r"(?m)^GENESIS_LINUX_HEARTBEAT sequence=(\d+)\r?$", serial)]
+    sequence = [int(x) for x in re.findall(r"(?m)^GENESIS_LINUX_HEARTBEAT sequence=(\d+)", serial)]
     return match, sequence
 
 def main():

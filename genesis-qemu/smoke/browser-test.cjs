@@ -2,16 +2,18 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
+const {report:pairHost}=require('../cloud/pair-diag.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
 const writeLoss=process.argv.includes('--loss-on-write');
 const writableMode=process.argv.includes('--writable-disk');
-const distributedMode=process.argv.includes('--distributed');
+const browserRamMode=process.argv.includes('--browser-ram');
+const distributedMode=process.argv.includes('--distributed')||browserRamMode;
 const linuxMode=process.argv.includes('--linux-iso')||writableMode||distributedMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness,durableHarness,voters,ramPeers,swapHarness,rtcHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-cpu/':path.join(root,'../genesis-cpu'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-cpu/':path.join(root,'../genesis-cpu'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/devices/':path.join(root,'devices'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -52,7 +54,7 @@ const server=http.createServer(async(req,res)=>{
   }catch{res.writeHead(404);res.end('not found');}
 });
 (async()=>{
- let browser,page,netPeer;
+ let browser,page,netPeer,browserRamTracker=null;
  const logs=[];
  const managed=process.argv.includes('--managed');
  const paired=managed&&process.argv.includes('--pair');
@@ -67,8 +69,8 @@ const server=http.createServer(async(req,res)=>{
    process.on('message',m=>{if(m==='stop')stop();});
    process.once('disconnect',stop);
  }
- const reportName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
- const logName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
+ const reportName=prefix+(browserRamMode?'browser-ram-':'')+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=prefix+(browserRamMode?'browser-ram-':'')+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -80,7 +82,34 @@ const server=http.createServer(async(req,res)=>{
      voters=await createVoters('http://127.0.0.1:'+server.address().port);
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
    }
-   browser=await chromium.launch({headless:true});
+   // A second guest browser must not freeze the already running guest.
+   // Headless Chromium can still throttle background wakeups and workers after
+   // the basic background-timer flags, and the managed server then misses the
+   // heartbeat window while the client is still booting.
+   browser=await chromium.launch({headless:true,args:[
+     '--disable-background-timer-throttling',
+     '--disable-renderer-backgrounding',
+     '--disable-backgrounding-occluded-windows',
+     '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+     '--disable-hang-monitor',
+     // Paired guests share a two-core pin. Extra renderer threads compete with
+     // the four QEMU workers and can freeze boot or stall the live heartbeat.
+     ...(paired?['--renderer-process-limit=2','--num-raster-threads=1']:[] )
+   ]});
+   const browserRamPages=[];
+   if(browserRamMode){
+     const {serveTracker}=await import('../devices/tracker.mjs');
+     browserRamTracker=await serveTracker();
+     for(let i=0;i<7;i++){
+       const provider=await browser.newPage();
+       browserRamPages.push(provider);
+       const region=i<4?'west':'east';
+       await provider.goto('http://127.0.0.1:'+server.address().port+'/devices/provider.html?tracker='+encodeURIComponent(browserRamTracker.wsUrl)+'&machine=browser-ram-'+i+'&region='+region+'&cpu=0');
+       await provider.waitForFunction(()=>window.genesisProvider||window.genesisPeerError,null,{timeout:15000});
+       const providerError=await provider.evaluate(()=>window.genesisPeerError||null);
+       if(providerError)throw Error(providerError);
+     }
+   }
    page=await browser.newPage();
    if(managed){
      netPeer=await browser.newPage();
@@ -107,6 +136,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    if(distributedMode)query.set('fabric','cpu-ram');
+   if(browserRamMode){query.set('browserRam','1');query.set('tracker',browserRamTracker.wsUrl);}
    if(process.env.GENESIS_SOAK_MS)query.set('soakMs', process.env.GENESIS_SOAK_MS);
    if(stopping)return;
    if(paired)query.set('pair','1');
@@ -120,11 +150,25 @@ const server=http.createServer(async(req,res)=>{
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    const bootTimeout=writableMode?2520000:distributedMode?1260000:linuxMode?900000:210000;
    const bootStarted=Date.now();
+   // Keep the booting guest page scheduled the same way the managed heartbeat
+   // loop does after pass. Do not rotate bringToFront across RTC peers; that
+   // adds noise without preventing a QEMU-wasm freeze under dual-guest load.
+   let lastCpuBytes=-1,cpuChanged=Date.now(),hostSampled=0;
    while(Date.now()-bootStarted<bootTimeout){
+     await page.bringToFront();
      const live=await page.evaluate(()=>window.genesisBootReport||null);
-     if(distributedMode&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,capacityGets:live.capacity?.gets||0,capacityPending:live.capacity?.pendingSlots??null,swapOutstanding:(live.swap?.rtc||[]).reduce((n,p)=>n+(p.outstanding||0),0),localCpuBytes:live.localCpuBytes??-1,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if(managed&&live){
+       const cpuBytes=live.localCpuBytes??-1;
+       if(cpuBytes!==lastCpuBytes){lastCpuBytes=cpuBytes;cpuChanged=Date.now();}
+       const frozen=cpuBytes>=0&&live.stage==='qemu-running'&&Date.now()-cpuChanged>15000;
+       if(Date.now()-hostSampled>=5000){
+         pairHost(frozen?'guest-cpu-frozen':'guest-boot',process.pid,{full:frozen,frozen,guest:{stage:live.stage,heartbeats:live.heartbeatCount||0,localCpuBytes:cpuBytes,capacityWritten:live.capacity?.writtenSlots||0,serial:(live.serialTail||'').slice(-80)}});
+         hostSampled=Date.now();
+       }
+     }
      if(live&&['passed','failed'].includes(live.stage))break;
-     await new Promise(r=>setTimeout(r,5000));
+     await new Promise(r=>setTimeout(r,managed||writableMode?500:5000));
    }
    await page.waitForFunction(()=>['passed','failed'].includes(window.genesisBootReport?.stage),null,{timeout:5000});
    const report=await page.evaluate(()=>window.genesisBootReport);
@@ -219,6 +263,11 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(report.ramBackend,'genesis-provider-cache');
      assert.equal(report.cpuBackend,'provider-executed-tcg');
      assert.equal(report.physicalNetworkPeers,false);
+     if(browserRamMode){
+       assert.equal(report.peerKind,'browser-webrtc-providers');
+       assert.equal(report.browserRamPlacement.master,null);
+       assert.ok(report.browserRamPlacement.ramRegions.includes('west')&&report.browserRamPlacement.ramRegions.includes('east'));
+     }
      assert.equal(report.guestSwapIsPhysicalRam,false);
      assert.ok(report.soakMs>=120000);
      assert.equal(report.ramCacheDropped,true);
@@ -236,6 +285,18 @@ const server=http.createServer(async(req,res)=>{
      assert.ok(report.providerTbAfterLoss>8);
      assert.equal(report.liveDiag.circular,0);
      assert.ok(report.heartbeatAfterRamDrop>=report.heartbeatBeforeRamDrop+2);
+     assert.equal(report.postCpuRamDrop,true);
+     assert.ok(report.commitsAfterPostCpuWriteback>=report.commitsBeforePostCpuWriteback);
+     assert.ok(report.providerFillsAfterPostCpuDrop>report.providerFillsBeforePostCpuDrop);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatBeforePostCpuDrop+2);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatAtCpuLoss);
+     assert.equal(report.guestRebooted,false);
+     console.log('GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED',JSON.stringify({
+       commitsBefore:report.commitsBeforePostCpuWriteback,commitsAfter:report.commitsAfterPostCpuWriteback,
+       fillsBefore:report.providerFillsBeforePostCpuDrop,fillsAfter:report.providerFillsAfterPostCpuDrop,
+       heartbeatBefore:report.heartbeatBeforePostCpuDrop,heartbeatAfter:report.heartbeatAfterPostCpuDrop,
+       guestRebooted:report.guestRebooted
+     }));
      console.log('GENESIS_QEMU_LINUX_DISTRIBUTED_CPU_RAM_PASSED',JSON.stringify({
        ramFills:report.ramFills,ramProviderFills:report.ramProviderFills,ramCommits:report.ramCommits,
        cpuEpoch:report.cpuEpoch,cpuGrants:report.cpuGrants,cpuRestores:report.cpuRestores,
@@ -276,19 +337,28 @@ const server=http.createServer(async(req,res)=>{
          if(process.connected)process.send({type:'pair',key:m.key,value});
        }catch(e){if(process.connected)process.send({type:'pair',key:m.key,error:e.message});}
      });
-     let last=0;
+     let last=0,hostSampled=0,beatChanged=Date.now();
      while(!stopping){
+       await page.bringToFront();
        const sample=await page.evaluate(()=>{
          const r=window.genesisBootReport;
          return {hardware:r.hardware,bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
-           replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null};
+           replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null,localCpuBytes:r.localCpuBytes??-1};
        });
        assert.equal(sample.stage,'passed');
        assert.deepEqual(sample.hardware,hardware);
        assert.equal(sample.bootId,report.bootId);
        assert.ok(sample.heartbeat>=last);
        if(sample.heartbeat>last&&process.connected)process.send(sample);
+       if(sample.heartbeat>last)beatChanged=Date.now();
        last=sample.heartbeat;
+       if(paired){
+         const frozen=Date.now()-beatChanged>15000;
+         if(Date.now()-hostSampled>=5000){
+           pairHost(frozen?'guest-heartbeat-frozen':'guest-live',process.pid,{full:frozen,frozen,guestActive:true,guest:{heartbeat:sample.heartbeat,localCpuBytes:sample.localCpuBytes,bootId:sample.bootId}});
+           hostSampled=Date.now();
+         }
+       }
        await new Promise(resolve=>setTimeout(resolve,300));
      }
    }else console.log(JSON.stringify(report,null,2));
@@ -296,12 +366,13 @@ const server=http.createServer(async(req,res)=>{
    if(stopping)return;
    let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}
    fs.writeFileSync(path.join(output,reportName),JSON.stringify({passed:false,error:String(error),state},null,2));
+   if(paired)try{pairHost('guest-failure',process.pid,{full:true,frozen:true,guest:state&&{stage:state.stage,heartbeats:state.heartbeatCount,localCpuBytes:state.localCpuBytes}});}catch{}
    console.error(error);console.error('GENESIS_BROWSER_STATE',JSON.stringify(state));process.exitCode=1;
  }finally{
    if(managed&&process.connected)process.disconnect();
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
-   await swapHarness?.close();await rtcHarness?.close();await browser?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
+   await swapHarness?.close();await rtcHarness?.close();await browser?.close();await browserRamTracker?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

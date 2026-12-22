@@ -2,18 +2,18 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Genesis phone test</title>
+<title>Genesis standalone boot</title>
 <style>
 body{margin:0;background:#0c1720;color:#f3f7f9;font:16px/1.5 system-ui;padding:16px}
 h1{font-size:1.4rem} a,button{display:block;margin:10px 0;padding:12px;border-radius:10px;background:#78e7ca;color:#082229;text-decoration:none;font-weight:700;border:0;width:100%;text-align:center}
 p{color:#b2c6d0} pre{white-space:pre-wrap;background:#122633;padding:12px;border-radius:10px;overflow:auto}
 </style>
-<h1>Genesis distributed hardware test</h1>
-<p>Real QEMU x86-64 Linux. Storage, guest physical RAM and CPU leases use simulated independent peers on this device. CPU and RAM are provider-backed only when the distributed boot reports that. Guest swap is not physical RAM. The compiled QEMU runtime reserves 2300 MB of WASM memory, which many phones cannot allocate.</p>
-<a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram&amp;interactive=1">Open the Linux console</a>
-<a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram">Run the distributed acceptance boot</a>
+<h1>Genesis standalone boot</h1>
+<p>This device is the first hardware provider. Genesis boots Linux from the local package, with no peer, tracker, or enrollment server required for startup. One device is enough.</p>
+<a href="/smoke/index.html?guest=linux&amp;providers=standalone">Boot standalone on this device</a>
+<p>After the guest heartbeat is running, Genesis looks for peers in the background. If another Genesis device appears, it is enrolled and its CPU checkpoint, RAM, and storage are hot-added without restarting the guest. If that peer leaves and this device still has enough local capacity, the guest stays up in standalone mode.</p>
+<p>The compiled QEMU runtime reserves 2300 MB of WASM memory. If Safari cannot allocate that, the console reports the failure and the guest does not start.</p>
 <a href="/smoke/index.html?guest=linux&amp;providers=local-control">Boot local ISO control</a>
-<p>The console shows the Linux terminal, guest heartbeat, CPU provider block counts, RAM fills and commits, and storage reads. Use it to disconnect and replace the simulated providers. A static phone page owns the guest in that tab. Closing the tab stops that guest. A separate viewer can close and reopen only when a host owner keeps the guest running.</p>
-<p>This package still boots with simulated providers on the phone. Remote RAM providers can be selected with <code>remote=1</code> and a coordinator URL, but an HTTPS page cannot call plain HTTP providers, and CPU execution stays on the device running QEMU until another device runs a QEMU provider.</p>
-<pre id="note">Requires HTTPS and COOP/COEP. iPhone Safari needs a cross-origin-isolated context.</pre>
+<a href="/smoke/index.html?guest=linux&amp;providers=in-process&amp;fabric=cpu-ram&amp;interactive=1">Open the distributed Linux console</a>
+<pre id="note">Requires HTTPS and COOP/COEP. iPhone Safari needs a cross-origin-isolated context. Leave the standalone page open while the guest runs.</pre>
 </html>

@@ -4,11 +4,51 @@ import {createPhysicalMemory, createMemoryPeer, PAGE} from './physical.mjs';
 const sessions = new Map();
 const attached = new WeakSet();
 const fabricWorkers = new Set();
+const fabricCommandBuffers = [];
 export const RAM_COMMAND = 'genesis-ram-io-v147';
 
 export let fabricCommand = null;
 export let fabricCtrl = null;
 export let fabricCounters = null;
+let issuedFabricCommand = null;
+
+function rememberFabricCommand(buffer) {
+  if (!fabricCommandBuffers.includes(buffer)) fabricCommandBuffers.push(buffer);
+  const view = new Int32Array(buffer);
+  // A provider may still be polling the buffer it published. Keep an
+  // outstanding command visible there even if the shared-buffer message
+  // has not been delivered yet.
+  if (fabricCommand && view.buffer !== fabricCommand.buffer) {
+    Atomics.store(view, 1, Atomics.load(fabricCommand, 1));
+  }
+  if (issuedFabricCommand !== null) Atomics.store(view, 0, issuedFabricCommand);
+  return view;
+}
+
+function fabricCommandViews() {
+  const views = fabricCommandBuffers.map(buffer => new Int32Array(buffer));
+  if (fabricCommand && !fabricCommandBuffers.includes(fabricCommand.buffer)) views.push(fabricCommand);
+  return views;
+}
+
+export function storeFabricCommand(index, value) {
+  if (index === 0) issuedFabricCommand = value;
+  const views = fabricCommandViews();
+  if (!views.length) throw Error('Genesis fabric command channel missing');
+  for (const view of views) Atomics.store(view, index, value);
+}
+
+export function fabricCommandCleared() {
+  const views = fabricCommandViews();
+  if (!views.length || issuedFabricCommand === null) return !views.length ? false : true;
+  // The running provider clears only the buffer it polls. Idle providers do
+  // not poll, so one cleared buffer is enough to prove the command was taken.
+  if (views.some(view => Atomics.load(view, 0) === 0)) {
+    issuedFabricCommand = null;
+    return true;
+  }
+  return false;
+}
 
 export const fabricDiag = {workers:0, ready:0, posts:0, diag:0};
 
@@ -56,8 +96,10 @@ export function attachGenesisRamToWorker(worker) {
     if (m?.cmd === 'genesis-fabric-cmd-v147' && m.buffer instanceof SharedArrayBuffer) {
       event.stopImmediatePropagation();
       fabricDiag.ready++;
-      // Each provider may publish its own buffer. Keep the first one and
-      // rebroadcast it so every provider polls the buffer the console writes.
+      // Each provider may publish its own buffer. Keep the first one as the
+      // shared buffer, and remember every published buffer so a provider that
+      // missed the shared-buffer message still sees the command it polls.
+      rememberFabricCommand(m.buffer);
       if (!fabricCommand) fabricCommand = new Int32Array(m.buffer);
       bindFabricCommand(fabricCommand);
       return;

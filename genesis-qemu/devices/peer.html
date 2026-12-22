@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Genesis peer</title>
+<script type="module">
+  import {joinSwarm} from './swarm.mjs';
+  window.joinGenesisSwarm = joinSwarm;
+  window.addEventListener('error', event => { window.genesisPeerError = event.message; });
+</script>

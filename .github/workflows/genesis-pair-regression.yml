@@ -1,0 +1,146 @@
+name: Genesis VM-to-VM pair regression
+on:
+  push:
+    branches: [cursor/standalone-local-ad97]
+    paths:
+      - 'genesis-qemu/**'
+      - 'genesis-net/**'
+      - 'genesis-ram/**'
+      - 'genesis-cpu/**'
+      - 'genesis-rtc/**'
+      - 'genesis-control/**'
+      - 'genesis-storage/**'
+      - 'tests/linux-iso/**'
+      - '.github/workflows/genesis-pair-regression.yml'
+      - '.github/workflows/ubuntu-archives.sh'
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: Consecutive pair attempts required
+        required: false
+        default: '10'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: genesis-pair-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+        working-directory: genesis-qemu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Keep package install on Ubuntu archives
+        run: bash ../.github/workflows/ubuntu-archives.sh
+      - name: Record host scheduling capacity
+        run: |
+          echo "nproc=$(nproc) parallelism=$(node -e 'console.log(require("os").availableParallelism())')"
+          lscpu | sed -n '1,20p'
+          lscpu -e
+          for cpu in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(basename "$cpu") siblings=$(cat "$cpu/topology/thread_siblings_list")"; done
+          free -h
+          test "$(nproc)" -ge 4
+      - name: Install browser test dependencies
+        run: |
+          npm install --no-save --package-lock=false playwright@1.56.1 xterm@5.3.0 xterm-pty@0.10.1
+          npx playwright install --with-deps chromium
+          node cloud/pair-diag.cjs
+      - name: Hash QEMU build inputs
+        id: qemu_inputs
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, os, pathlib
+          os.chdir(os.environ['GITHUB_WORKSPACE'])
+          h=hashlib.sha256()
+          roots=[pathlib.Path('genesis-qemu/build-qemu.sh'), pathlib.Path('genesis-qemu/overlay'), pathlib.Path('genesis-storage/qemu/genesis-disk.c')]
+          files=[]
+          for root in roots:
+            files.extend([root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()))
+          for path in files:
+            h.update(path.as_posix().encode()); h.update(b'\0'); h.update(path.read_bytes())
+          print('hash='+h.hexdigest())
+          PY
+      - name: Restore compiled QEMU WASM
+        id: qemu_cache
+        uses: actions/cache@v4
+        with:
+          path: genesis-qemu/build-output/qemu-web
+          key: genesis-qemu-wasm-${{ steps.qemu_inputs.outputs.hash }}
+      - name: Reuse the Build 105 QEMU WASM when build inputs are unchanged
+        id: qemu_reuse
+        if: steps.qemu_cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_HASH: ${{ steps.qemu_inputs.outputs.hash }}
+        run: |
+          set -euo pipefail
+          # Build 105 compiled this exact QEMU input tree. Reuse that WASM unless
+          # QEMU source or build configuration changed.
+          if [[ "$INPUT_HASH" != "0f482091476964881c60cc5d1215395d26e8c92497aadf4f34c00830f2283bdb" ]]; then
+            echo "QEMU inputs changed; compile required"
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf "$RUNNER_TEMP/genesis-qemu-artifact"
+          gh run download 51036968978 --repo "$GITHUB_REPOSITORY" -n genesis-browser-test-105 -D "$RUNNER_TEMP/genesis-qemu-artifact"
+          mkdir -p build-output
+          rm -rf build-output/qemu-web
+          cp -a "$RUNNER_TEMP/genesis-qemu-artifact/genesis-qemu/build-output/qemu-web" build-output/qemu-web
+          (cd build-output/qemu-web && sha256sum -c SHA256SUMS)
+          echo "b9e98bafa1b7134152b8b2bc6e7a3f5787aaccb59dfcc6920e37500b3820afc6  build-output/qemu-web/qemu-system-x86_64.wasm" | sha256sum -c
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+          echo "GENESIS_QEMU_WASM_REUSED build-105"
+      - name: Compile pinned QEMU only when source or build configuration changed
+        if: steps.qemu_cache.outputs.cache-hit != 'true' && steps.qemu_reuse.outputs.reused != 'true'
+        run: |
+          mkdir -p build-output
+          set -o pipefail
+          export DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP:?}/genesis-public-docker.XXXXXX")"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
+          unset DOCKER_AUTH_CONFIG
+          bash build-qemu.sh 2>&1 | tee build-output/build.log
+      - name: Prepare and natively verify the writable Linux fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso cpio isolinux syslinux-common qemu-system-x86
+          bash ../tests/linux-iso/prepare.sh build-output/writable --writable
+          python3 ../tests/linux-iso/native-control.py build-output/writable/genesis-linux.iso --writable
+      - name: Run the isolated VM-to-VM pair test consecutively
+        env:
+          REPEATS: ${{ github.event.inputs.repeats || '10' }}
+        run: |
+          set -euo pipefail
+          [[ "$REPEATS" =~ ^[1-9][0-9]*$ ]]
+          mkdir -p build-output
+          passed=0
+          for attempt in $(seq 1 "$REPEATS"); do
+            echo "GENESIS_PAIR_REGRESSION_ATTEMPT $attempt/$REPEATS"
+            if ! node cloud/test-pair.cjs 2>&1 | tee "build-output/pair-regression-$attempt.log"; then
+              echo "GENESIS_PAIR_REGRESSION_FAILED attempt=$attempt passed=$passed"
+              exit 1
+            fi
+            grep -q GENESIS_VM_TO_VM_HTTP_PASSED "build-output/pair-regression-$attempt.log"
+            passed=$((passed+1))
+            echo "GENESIS_PAIR_REGRESSION_PASSED attempt=$attempt consecutive=$passed"
+          done
+          echo "GENESIS_PAIR_REGRESSION_CONSECUTIVE $passed"
+      - name: Retain pair regression logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-pair-regression-${{ github.run_number }}
+          path: genesis-qemu/build-output/pair-regression-*.log
+          retention-days: 14
+          if-no-files-found: warn

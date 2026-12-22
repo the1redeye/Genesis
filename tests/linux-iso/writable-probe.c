@@ -107,7 +107,7 @@ int main(void){
         if(second_written){get_block(fd,readback,SECOND_OFFSET);if(memcmp(second,readback,BLOCK))fail("second-data-corrupted");}
         poll_ram();
         poll_http();
-        printf("GENESIS_LINUX_HEARTBEAT sequence=%u\n",sequence);
+        printf("\nGENESIS_LINUX_HEARTBEAT sequence=%u\n",sequence);
         if(ram_phase==4){for(int tick=0;tick<20;tick++){poll_net();poll_pair();usleep(50000);}}
         else sleep(1);
     }

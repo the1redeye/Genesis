@@ -19,6 +19,8 @@ check(proof.readLinuxProof(serial(3).replace('pid=1','pid=2')).invalid,'wrong gu
 check(proof.readLinuxProof(serial(3).replace('x86_64','i686')).invalid,'wrong guest architecture rejected');
 check(proof.readLinuxProof(serial(3)+serial(3)).invalid,'guest reboot rejected');
 check(proof.readLinuxProof(serial(3).replace('sequence=2','sequence=4')).invalid,'skipped heartbeat rejected');
+check(proof.readLinuxProof(serial(3).replace('sequence=2\r\n','sequence=2clocksource: timekeeping watchdog\r\n')).ready,'kernel text after a complete heartbeat does not erase that heartbeat');
+check(proof.readLinuxProof(serial(3).replace('sequence=2\r\n','sequence=\r\n')).invalid,'heartbeat without a sequence number rejected');
 check(proof.readLinuxProof(serial(3)+'GENESIS_LINUX_PROBE_FAILED\n').invalid,'guest failure rejected');
 check(!proof.requireRepairHeartbeat(proof.readLinuxProof(serial(5)),4),'one later heartbeat does not prove continuity');
 check(proof.requireRepairHeartbeat(proof.readLinuxProof(serial(6)),4),'two later heartbeats prove continuity across repair sample');

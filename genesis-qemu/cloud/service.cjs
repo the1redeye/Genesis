@@ -1,14 +1,60 @@
 const http=require('node:http');
-const {compute}=require('../../genesis-openstack/compute.cjs');
+// The native /v1 management API is the runtime control plane. The optional
+// Compute adapter is loaded only when a client actually calls /v2.1.
+let computeModule;
+function loadCompute(){
+  if(computeModule!==undefined)return computeModule;
+  try{computeModule=require('../../genesis-openstack/compute.cjs').compute;}
+  catch(error){
+    const missing=error.code==='MODULE_NOT_FOUND'&&String(error.message).includes('genesis-openstack/compute.cjs');
+    if(!missing)throw error;
+    computeModule=null;
+  }
+  return computeModule;
+}
 const {randomUUID,randomBytes}=require('node:crypto');
 const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
+const os=require('node:os');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
-function launch(pair,hardware){
-  return fork(path.join(__dirname,'../smoke/browser-test.cjs'),
-    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])],
-    {env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']});
+function hostCores(){
+  return typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
+}
+function physicalCoreLists(){
+  const groups=new Map();
+  for(let cpu=0;cpu<hostCores();cpu++){
+    let key=String(cpu);
+    try{key=readFileSync('/sys/devices/system/cpu/cpu'+cpu+'/topology/thread_siblings_list','utf8').trim()||key;}catch{}
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(cpu);
+  }
+  return [...groups.values()];
+}
+function clientCpuList(){
+  const cores=physicalCoreLists();
+  if(cores.length>=2)return cores[cores.length-1].join(',');
+  const logical=[...Array(hostCores()).keys()];
+  return logical.slice(Math.ceil(logical.length/2)).join(',')||logical.join(',');
+}
+function launch(pair,hardware,slot=0){
+  const file=path.join(__dirname,'../smoke/browser-test.cjs');
+  const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
+  const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
+  // A two-core spawn pin can freeze the solo pair server during kernel start.
+  // Leave that server unpinned and at normal priority. Pin the client to one
+  // physical core and start it at a lower priority so the live server keeps
+  // its heartbeat while the client boots. Do not renice the live server:
+  // that let the client freeze the server guest CPU on a 2-core SMT runner.
+  if(pair&&process.platform==='linux'&&hostCores()>=4&&slot){
+    const cpus=clientCpuList();
+    options.execPath='/usr/bin/taskset';
+    options.execArgv=['-c',cpus,'/usr/bin/nice','-n','5',process.execPath];
+    console.error('GENESIS_PAIR_TOPOLOGY',JSON.stringify(physicalCoreLists()));
+    console.error('GENESIS_PAIR_PIN',slot,cpus);
+    console.error('GENESIS_PAIR_NICE',slot,5);
+  }
+  return fork(file,args,options);
 }
 const {createPool}=require('../../genesis-pool/pool.cjs');
 // The built-in contributor shares the owner's lifetime. This fixed lab
@@ -19,7 +65,7 @@ function localCapacity(){
   pool.join('local',{vcpus:2,memoryMiB:512});
   return pool.cloud;
 }
-function controller(start=launch,paired=false,capacity=localCapacity()){
+function controller(start=launch,paired=false,capacity=localCapacity(),slot=0){
   let onActive=()=>{};
   const calls=new Map();
   function cancel(){
@@ -65,7 +111,7 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
          vcpus!==profile.vcpus||memoryMiB!==profile.memoryMiB)
         error(503,'Invalid Genesis allocation');
       hardware=Object.freeze({id:reservation,vcpus,memoryMiB});
-      child=start(paired,hardware);
+      child=start(paired,hardware,slot);
     }
     catch(e){capacity.release(reservation);reservation=null;throw e;}
     worker=child;instance=record;
@@ -147,11 +193,12 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
     await exited;
     return record&&{...record};
   }
-  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;}};
+  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;},
+    yieldCpu(){}};
 }
 const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){
-  return fleet(controller(start,true,capacity),controller(start,true,capacity));
+  return fleet(controller(start,true,capacity,0),controller(start,true,capacity,1));
 }
 // One local project per manager. Membership is issued by the host, never by the request.
 const projects=new WeakMap();
@@ -223,7 +270,21 @@ async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used
       const nova=/^\/v2\.1(?:\/|$)/.test(req.url);
       const readOnly=nova?req.headers['x-auth-token']===reader:req.headers.authorization==='Bearer '+reader;
       if(readOnly&&req.method!=='GET')return send(403,{});
-      if(nova)return await (readOnly?readCompute:handleCompute)(req,res);
+      if(nova){
+        if(handleCompute===undefined){
+          const compute=loadCompute();
+          if(compute){
+            handleCompute=compute({...manager,create(...args){
+              if(closing)throw Object.assign(Error('Console detached'),{status:409});
+              return manager.create(...args);
+            }},profile,origin,secret,false,projectId);
+            readCompute=compute(manager,profile,origin,reader,false,projectId);
+          }else handleCompute=readCompute=null;
+        }
+        const handler=readOnly?readCompute:handleCompute;
+        if(!handler)return send(404,{error:'Compute adapter is not installed'});
+        return await handler(req,res);
+      }
       if(!readOnly&&req.headers.authorization!=='Bearer '+secret)return send(401,{});
       if(req.url==='/v1/project'&&req.method==='GET')
         return send(200,{projectId,userId:readOnly?readerId:ownerId,role:readOnly?'reader':'owner',
@@ -256,15 +317,10 @@ async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
   origin='http://127.0.0.1:'+server.address().port;
-  handleCompute=compute({...manager,create(...args){
-    if(closing)throw Object.assign(Error('Console detached'),{status:409});
-    return manager.create(...args);
-  }},profile,origin,secret,false,projectId);
-  readCompute=compute(manager,profile,origin,reader,false,projectId);
   return {origin,readerHeaders:{Authorization:'Bearer '+reader},url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     detach};
 }
-module.exports={runtime,provision,listen,controller,profile,fleet};
+module.exports={runtime,provision,listen,controller,profile,fleet,clientCpuList,physicalCoreLists};
 if(require.main===module)listen(undefined,{identityFile:process.env.GENESIS_IDENTITY_FILE}).then(service=>{
   console.log('Private Genesis management link',service.url);
   process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());

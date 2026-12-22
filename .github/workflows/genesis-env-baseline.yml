@@ -1,0 +1,140 @@
+name: Genesis runner environment baseline
+on:
+  push:
+    branches: [cursor/standalone-local-ad97]
+    paths:
+      - '.github/workflows/genesis-env-baseline.yml'
+      - 'tests/env-baseline/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: genesis-env-baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Keep package install on Ubuntu archives
+        run: bash .github/workflows/ubuntu-archives.sh
+      - name: Measure runner CPU, memory, cgroup, swap, and timer lag
+        run: |
+          mkdir -p env-baseline-output
+          bash tests/env-baseline/measure-host.sh env-baseline-output/host.json
+          node tests/env-baseline/tcp-throughput.cjs | tee env-baseline-output/tcp.log
+      - name: Install browser test dependencies
+        working-directory: genesis-qemu
+        run: |
+          npm install --no-save --package-lock=false playwright@1.56.1 xterm@5.3.0 xterm-pty@0.10.1
+          npx playwright install --with-deps chromium
+      - name: Hash QEMU build inputs
+        id: qemu_inputs
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, pathlib
+          h=hashlib.sha256()
+          roots=[pathlib.Path('genesis-qemu/build-qemu.sh'), pathlib.Path('genesis-qemu/overlay'), pathlib.Path('genesis-storage/qemu/genesis-disk.c')]
+          files=[]
+          for root in roots:
+            files.extend([root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()))
+          for path in files:
+            h.update(path.as_posix().encode()); h.update(b'\0'); h.update(path.read_bytes())
+          print('hash='+h.hexdigest())
+          PY
+      - name: Reuse the Build 105 QEMU WASM when build inputs are unchanged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_HASH: ${{ steps.qemu_inputs.outputs.hash }}
+        working-directory: genesis-qemu
+        run: |
+          set -euo pipefail
+          if [[ "$INPUT_HASH" != "0f482091476964881c60cc5d1215395d26e8c92497aadf4f34c00830f2283bdb" ]]; then
+            echo "QEMU inputs changed; environment baseline will not recompile in this job"
+            exit 1
+          fi
+          gh run download 51036968978 --repo "$GITHUB_REPOSITORY" -n genesis-browser-test-105 -D "$RUNNER_TEMP/genesis-qemu-artifact"
+          mkdir -p build-output
+          rm -rf build-output/qemu-web
+          cp -a "$RUNNER_TEMP/genesis-qemu-artifact/genesis-qemu/build-output/qemu-web" build-output/qemu-web
+          (cd build-output/qemu-web && sha256sum -c SHA256SUMS)
+          echo "GENESIS_QEMU_WASM_REUSED build-105"
+      - name: Prepare Linux control images
+        working-directory: genesis-qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso cpio isolinux syslinux-common qemu-system-x86
+          bash ../tests/linux-iso/prepare.sh build-output/smoke
+          python3 ../tests/linux-iso/native-control.py build-output/smoke/genesis-linux.iso
+          bash ../tests/linux-iso/prepare.sh build-output/writable --writable
+          python3 ../tests/linux-iso/native-control.py build-output/writable/genesis-linux.iso --writable
+      - name: Two browser sessions over WebRTC
+        working-directory: genesis-qemu
+        env:
+          NODE_PATH: ${{ github.workspace }}/genesis-qemu/node_modules
+        run: |
+          node ../tests/env-baseline/sample-run.mjs webrtc ../env-baseline-output/webrtc-sample.json \
+            node ../tests/env-baseline/webrtc-baseline.cjs | tee ../env-baseline-output/webrtc.log
+      - name: One standard QEMU WASM Linux VM
+        working-directory: genesis-qemu
+        run: |
+          node ../tests/env-baseline/sample-run.mjs wasm-one ../env-baseline-output/wasm-one.json \
+            node smoke/browser-test.cjs --linux-iso --local-control | tee ../env-baseline-output/wasm-one.log
+          grep -q PATCHED_QEMU_LINUX_CD_CONTROL_PASSED ../env-baseline-output/wasm-one.log
+      - name: Two standard QEMU WASM Linux VMs concurrently
+        id: wasm_two
+        continue-on-error: true
+        working-directory: genesis-qemu
+        run: |
+          set -euo pipefail
+          node ../tests/env-baseline/sample-run.mjs wasm-two ../env-baseline-output/wasm-two.json \
+            bash -lc 'node smoke/browser-test.cjs --linux-iso --local-control > ../env-baseline-output/wasm-two-a.log 2>&1 & a=$!; node smoke/browser-test.cjs --linux-iso --local-control > ../env-baseline-output/wasm-two-b.log 2>&1 & b=$!; wait $a; ea=$?; wait $b; eb=$?; test $ea -eq 0 -a $eb -eq 0'
+          grep -q PATCHED_QEMU_LINUX_CD_CONTROL_PASSED ../env-baseline-output/wasm-two-a.log
+          grep -q PATCHED_QEMU_LINUX_CD_CONTROL_PASSED ../env-baseline-output/wasm-two-b.log
+          echo 'GENESIS_ENV_WASM_HTTP none: local-control guests have no NIC; guest HTTP is loopback-only'
+      - name: One and two native QEMU VMs
+        if: always()
+        run: |
+          node tests/env-baseline/sample-run.mjs native-one env-baseline-output/native-one.json \
+            python3 tests/env-baseline/native-dual.py genesis-qemu/build-output/smoke/genesis-linux.iso --count 1 --report env-baseline-output/native-one-guests.json
+          node tests/env-baseline/sample-run.mjs native-two env-baseline-output/native-two.json \
+            python3 tests/env-baseline/native-dual.py genesis-qemu/build-output/smoke/genesis-linux.iso --count 2 --report env-baseline-output/native-two-guests.json
+      - name: Two Genesis-backed VMs under the same runner
+        id: genesis_pair
+        if: always()
+        continue-on-error: true
+        working-directory: genesis-qemu
+        run: |
+          set -euo pipefail
+          if node ../tests/env-baseline/sample-run.mjs genesis-pair ../env-baseline-output/genesis-pair.json \
+            node cloud/test-pair.cjs | tee ../env-baseline-output/genesis-pair.log; then
+            grep -q GENESIS_VM_TO_VM_HTTP_PASSED ../env-baseline-output/genesis-pair.log
+            echo GENESIS_ENV_PAIR_PASSED
+          else
+            echo GENESIS_ENV_PAIR_FAILED
+            exit 1
+          fi
+      - name: Fail if a standard control did not sustain the workload
+        if: always() && steps.wasm_two.outcome != 'success'
+        run: |
+          echo "Standard dual QEMU WASM control failed; later measurements were still collected."
+          exit 1
+      - name: Retain environment baseline measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-env-baseline-${{ github.run_number }}
+          path: env-baseline-output/
+          retention-days: 14
+          if-no-files-found: warn

@@ -52,19 +52,21 @@ export function createCpuFabric(initial) {
       grants++;
       return {owner, epoch, slice: grants};
     },
-    commit(bytes) {
+    async commit(bytes) {
       const alive = quorum();
       epoch++;
       slices++;
-      for (const peer of alive) peer.commit(epoch, bytes);
-      must(alive.every(p => p.epoch() === epoch), 'CPU checkpoint was not replicated');
+      for (const peer of alive) await peer.commit(epoch, bytes);
+      const epochs = await Promise.all(alive.map(peer => peer.epoch()));
+      must(epochs.every(value => value === epoch), 'CPU checkpoint was not replicated');
       return epoch;
     },
-    restore() {
+    async restore() {
       const alive = quorum();
-      const latest = Math.max(...alive.map(p => p.epoch()));
+      const epochs = await Promise.all(alive.map(async peer => ({peer, epoch: await peer.epoch()})));
+      const latest = Math.max(...epochs.map(item => item.epoch));
       must(latest >= 1, 'No committed CPU state');
-      const copies = alive.filter(p => p.epoch() === latest).map(p => p.latest());
+      const copies = await Promise.all(epochs.filter(item => item.epoch === latest).map(item => item.peer.latest()));
       must(copies.length >= 2, 'CPU restore needs two matching replicas');
       const first = copies[0].bytes;
       must(copies.every(c => c.bytes.length === first.length && c.bytes.every((b, i) => b === first[i])),
@@ -80,13 +82,25 @@ export function createCpuFabric(initial) {
       if (owner === id) owner = alive[0].id;
       return {lost: id, owner, replicas: alive.length};
     },
-    replace(next) {
+    async adopt(next, spareId) {
+      must(next && typeof next.id === 'string' && !peers.some(peer => peer.id === next.id && peer.live()),
+        'Additional CPU provider required');
+      const spare = peers.find(peer => peer.id === spareId && peer.live());
+      must(spare && spare.id !== owner, 'CPU spare required');
+      const snapshot = epoch ? await this.restore() : null;
+      if (snapshot) await next.commit(snapshot.epoch, snapshot.bytes);
+      spare.stop();
+      peers = peers.filter(peer => peer.live()).concat(next);
+      must(peers.length === 3, 'CPU fabric needs three live providers');
+      return {replicas: 3, epoch, provider: next.id, owner};
+    },
+    async replace(next) {
       must(next && typeof next.id === 'string' && !peers.some(p => p.id === next.id && p.live()),
         'Replacement CPU provider required');
-      const snapshot = epoch ? this.restore() : null;
+      const snapshot = epoch ? await this.restore() : null;
       peers = peers.filter(p => p.live()).concat(next);
       must(peers.length === 3, 'CPU fabric needs three live providers');
-      if (snapshot) next.commit(snapshot.epoch, snapshot.bytes);
+      if (snapshot) await next.commit(snapshot.epoch, snapshot.bytes);
       return {replicas: 3, epoch};
     }
   };
