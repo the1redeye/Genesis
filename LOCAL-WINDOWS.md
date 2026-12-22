@@ -13,9 +13,20 @@ Cloud Agent VMs are fine for CI-style checks, but full QEMU/Emscripten builds, D
 | `D:\Peoples\Genesis\genesis-qemu\.build` | QEMU source + Docker build (large) |
 | `D:\Peoples\Genesis\genesis-qemu\build-output` | Compiled WASM output |
 
+## WSL vs Git Bash
+
+On Windows 11, typing `bash` often runs **WSL** (`Windows Subsystem for Linux`). Genesis shell scripts need **Git Bash**, not WSL.
+
+- Run: **`D:\Peoples\Genesis\.cursor\bash.cmd install.sh`** from the repo root, or  
+- Full path: `"C:\Program Files\Git\bin\bash.exe" .cursor/install.sh`  
+- **Preview without bash:** double-click **`Start-Preview.bat`** or  
+  `powershell -ExecutionPolicy Bypass -File .cursor\start.ps1`
+
+Put **`C:\Program Files\Git\bin`** before `C:\Windows\System32` on PATH if you want `bash` to mean Git.
+
 ## Prerequisites
 
-1. **Git for Windows**
+1. **Git for Windows** (includes **Git Bash** — required for `build-qemu.sh`)
 2. **Node.js 22** (LTS) — add to PATH
 3. **Git Bash** (comes with Git) — used by Genesis shell scripts
 4. **Docker Desktop** — enable **WSL2** backend; needed for `genesis-qemu/build-qemu.sh`
