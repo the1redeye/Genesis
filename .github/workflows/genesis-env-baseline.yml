@@ -93,6 +93,8 @@ jobs:
             node smoke/browser-test.cjs --linux-iso --local-control | tee ../env-baseline-output/wasm-one.log
           grep -q PATCHED_QEMU_LINUX_CD_CONTROL_PASSED ../env-baseline-output/wasm-one.log
       - name: Two standard QEMU WASM Linux VMs concurrently
+        id: wasm_two
+        continue-on-error: true
         working-directory: genesis-qemu
         run: |
           set -euo pipefail
@@ -102,12 +104,16 @@ jobs:
           grep -q PATCHED_QEMU_LINUX_CD_CONTROL_PASSED ../env-baseline-output/wasm-two-b.log
           echo 'GENESIS_ENV_WASM_HTTP none: local-control guests have no NIC; guest HTTP is loopback-only'
       - name: One and two native QEMU VMs
+        if: always()
         run: |
           node tests/env-baseline/sample-run.mjs native-one env-baseline-output/native-one.json \
             python3 tests/env-baseline/native-dual.py genesis-qemu/build-output/smoke/genesis-linux.iso --count 1 --report env-baseline-output/native-one-guests.json
           node tests/env-baseline/sample-run.mjs native-two env-baseline-output/native-two.json \
             python3 tests/env-baseline/native-dual.py genesis-qemu/build-output/smoke/genesis-linux.iso --count 2 --report env-baseline-output/native-two-guests.json
       - name: Two Genesis-backed VMs under the same runner
+        id: genesis_pair
+        if: always()
+        continue-on-error: true
         working-directory: genesis-qemu
         run: |
           set -euo pipefail
@@ -119,6 +125,11 @@ jobs:
             echo GENESIS_ENV_PAIR_FAILED
             exit 1
           fi
+      - name: Fail if a standard control did not sustain the workload
+        if: always() && steps.wasm_two.outcome != 'success'
+        run: |
+          echo "Standard dual QEMU WASM control failed; later measurements were still collected."
+          exit 1
       - name: Retain environment baseline measurements
         if: always()
         uses: actions/upload-artifact@v4
