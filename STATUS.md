@@ -1,6 +1,8 @@
 # Genesis status
 
-Verified on 2026-12-22. Times below are America/Denver.
+Verified on 2026-12-22. Times below are America/Denver unless a line says UTC.
+
+Automated development and GitHub Actions testing are paused. The isolated pair regression on `2189005`, run `51064133830`, was allowed to finish. It failed at 13:48:10Z UTC on attempt 1. The job reused the Build 105 QEMU WASM. The client was pinned to CPUs 2,3 at nice 5, reached heartbeat 4 at 13:12:22Z UTC, then `localCpuBytes` stayed 86186 until the existing writable boot deadline. Capacity pending and swap outstanding were 0. The server stayed ACTIVE and reached heartbeat 2268. The pair log is artifact `genesis-pair-regression-2`. Native management run `51064133864` passed 3 consecutive times. Baseline run `51068515821` on `dd3142e` passed the runner controls and one Genesis pair, while the earlier dual standard WASM control on run `51065629273` failed. The pair stall is not fixed. Full acceptance, the Pages ZIP, and the iPhone URL remain unpublished from this tree. Local WSL2 setup instructions are in `docs/local-wsl/README.md`. Findings are in `docs/local-wsl/FINDINGS.md`. `main` was not modified.
 
 Build 105, run `51036968978`, passed every acceptance step on `19c761f`, including `GENESIS_VM_TO_VM_HTTP_PASSED`, writable recovery, provisioning, native management, and the Cloudflare Pages ZIP. The pair server reached heartbeat 36, the client was pinned to CPUs 2,3, the live server was reniced, and both guests completed the private HTTP exchange. That pass does not close the intermittent pair stall. Tag `checkpoint-build-102-ad97` is on `08266ca`. Tag `checkpoint-build-87-ad97` remains on `52cce2a`.
 
