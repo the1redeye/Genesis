@@ -157,12 +157,12 @@ const server=http.createServer(async(req,res)=>{
    while(Date.now()-bootStarted<bootTimeout){
      await page.bringToFront();
      const live=await page.evaluate(()=>window.genesisBootReport||null);
-     if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,localCpuBytes:live.localCpuBytes??-1,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
-     if(paired&&live){
+     if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,capacityGets:live.capacity?.gets||0,capacityPending:live.capacity?.pendingSlots??null,swapOutstanding:(live.swap?.rtc||[]).reduce((n,p)=>n+(p.outstanding||0),0),localCpuBytes:live.localCpuBytes??-1,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if(managed&&live){
        const cpuBytes=live.localCpuBytes??-1;
        if(cpuBytes!==lastCpuBytes){lastCpuBytes=cpuBytes;cpuChanged=Date.now();}
-       const frozen=Date.now()-cpuChanged>15000;
-       if(frozen||Date.now()-hostSampled>=5000){
+       const frozen=cpuBytes>=0&&live.stage==='qemu-running'&&Date.now()-cpuChanged>15000;
+       if(Date.now()-hostSampled>=5000){
          pairHost(frozen?'guest-cpu-frozen':'guest-boot',process.pid,{full:frozen,frozen,guest:{stage:live.stage,heartbeats:live.heartbeatCount||0,localCpuBytes:cpuBytes,capacityWritten:live.capacity?.writtenSlots||0,serial:(live.serialTail||'').slice(-80)}});
          hostSampled=Date.now();
        }
@@ -354,7 +354,7 @@ const server=http.createServer(async(req,res)=>{
        last=sample.heartbeat;
        if(paired){
          const frozen=Date.now()-beatChanged>15000;
-         if(frozen||Date.now()-hostSampled>=5000){
+         if(Date.now()-hostSampled>=5000){
            pairHost(frozen?'guest-heartbeat-frozen':'guest-live',process.pid,{full:frozen,frozen,guestActive:true,guest:{heartbeat:sample.heartbeat,localCpuBytes:sample.localCpuBytes,bootId:sample.bootId}});
            hostSampled=Date.now();
          }

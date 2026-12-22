@@ -323,8 +323,9 @@ async function testPairPinning(){
     const launched=launches.at(-1);
     assert.ok(launched.args.includes('--pair'));
     if(process.platform==='linux'&&cores>=4&&slot){
+      const {clientCpuList}=require('./service.cjs');
       assert.equal(launched.options.execPath,'/usr/bin/taskset');
-      assert.deepEqual(launched.options.execArgv.slice(0,2),['-c','2,3']);
+      assert.deepEqual(launched.options.execArgv.slice(0,5),['-c',clientCpuList(),'/usr/bin/nice','-n','5']);
     }else{
       assert.equal(launched.options.execPath,undefined);
     }

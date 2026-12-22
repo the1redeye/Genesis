@@ -55,7 +55,9 @@ function snapshot(root=process.pid,{full=false}={}){
       }
     }
   }
-  return {load:os.loadavg(),memAvailableKiB:memAvailableKiB(),taskCount:Object.values(states).reduce((a,b)=>a+b,0),states,tasks};
+  const interesting=tasks.filter(task=>/^(chrome|chromium|qemu|headless)/i.test(task.comm||'')||/(^|\/)(chrome|chromium|headless_shell|qemu-system)/i.test(task.cmdline||''));
+  const chosen=full?tasks:[...interesting,...tasks.filter(task=>task.state==='R'||task.state==='D')].slice(0,40);
+  return {load:os.loadavg(),memAvailableKiB:memAvailableKiB(),taskCount:Object.values(states).reduce((a,b)=>a+b,0),states,qemu:interesting.slice(0,24).map(task=>({pid:task.pid,tid:task.tid,comm:task.comm,state:task.state,cpu:task.cpu,allowed:task.allowed,ticks:task.ticks,wchan:task.wchan})),tasks:chosen};
 }
 function classify(sample,{frozen=false,guestActive=false,networkError=false}={}){
   if(sample.memAvailableKiB>=0&&sample.memAvailableKiB<256*1024)return 'resource-exhaustion';
@@ -73,7 +75,8 @@ function report(label,root=process.pid,options={}){
   console.error('GENESIS_PAIR_HOST',label,kind,JSON.stringify({
     load:sample.load,memAvailableKiB:sample.memAvailableKiB,taskCount:sample.taskCount,states:sample.states,
     frozen:!!options.frozen,guest:options.guest||null,
-    tasks:(sample.tasks||[]).slice(0,options.full?80:24)
+    qemu:sample.qemu||[],
+    tasks:(sample.tasks||[]).slice(0,options.full?60:16)
   }));
   return {kind,sample};
 }

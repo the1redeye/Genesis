@@ -13,47 +13,46 @@ function loadCompute(){
   return computeModule;
 }
 const {randomUUID,randomBytes}=require('node:crypto');
-const {fork,execFileSync}=require('node:child_process');
-const {readFileSync,readdirSync}=require('node:fs');
+const {fork}=require('node:child_process');
+const {readFileSync}=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
-function descendantPids(pid){
-  const seen=new Set([pid]),stack=[pid];
-  while(stack.length){
-    const current=stack.pop();
-    let tasks=[];
-    try{tasks=readdirSync('/proc/'+current+'/task');}catch{continue;}
-    for(const tid of tasks){
-      let kids='';
-      try{kids=readFileSync('/proc/'+current+'/task/'+tid+'/children','utf8');}catch{continue;}
-      for(const kid of kids.trim().split(/\s+/).filter(Boolean).map(Number)){
-        if(!seen.has(kid)){seen.add(kid);stack.push(kid);}
-      }
-    }
-  }
-  return [...seen];
+function hostCores(){
+  return typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
 }
-function reniceTree(pid,value){
-  if(!pid||process.platform!=='linux')return;
-  for(const current of descendantPids(pid)){
-    try{execFileSync('renice',['-n',String(value),'-p',String(current)],{stdio:'ignore'});}catch{}
+function physicalCoreLists(){
+  const groups=new Map();
+  for(let cpu=0;cpu<hostCores();cpu++){
+    let key=String(cpu);
+    try{key=readFileSync('/sys/devices/system/cpu/cpu'+cpu+'/topology/thread_siblings_list','utf8').trim()||key;}catch{}
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(cpu);
   }
-  console.error('GENESIS_PAIR_RENICE',pid,value);
+  return [...groups.values()];
+}
+function clientCpuList(){
+  const cores=physicalCoreLists();
+  if(cores.length>=2)return cores[cores.length-1].join(',');
+  const logical=[...Array(hostCores()).keys()];
+  return logical.slice(Math.ceil(logical.length/2)).join(',')||logical.join(',');
 }
 function launch(pair,hardware,slot=0){
   const file=path.join(__dirname,'../smoke/browser-test.cjs');
   const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
   const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
   // A two-core spawn pin can freeze the solo pair server during kernel start.
-  // Leave that server unpinned. Pin only the client, then lower the live
-  // server's priority without changing its CPU affinity so its heartbeat
-  // can continue while the client boots.
-  const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
-  if(pair&&process.platform==='linux'&&cores>=4&&slot){
+  // Leave that server unpinned and at normal priority. Pin the client to one
+  // physical core and start it at a lower priority so the live server keeps
+  // its heartbeat while the client boots. Do not renice the live server:
+  // that let the client freeze the server guest CPU on a 2-core SMT runner.
+  if(pair&&process.platform==='linux'&&hostCores()>=4&&slot){
+    const cpus=clientCpuList();
     options.execPath='/usr/bin/taskset';
-    options.execArgv=['-c','2,3',process.execPath];
-    console.error('GENESIS_PAIR_PIN',slot,'2,3');
+    options.execArgv=['-c',cpus,'/usr/bin/nice','-n','5',process.execPath];
+    console.error('GENESIS_PAIR_TOPOLOGY',JSON.stringify(physicalCoreLists()));
+    console.error('GENESIS_PAIR_PIN',slot,cpus);
+    console.error('GENESIS_PAIR_NICE',slot,5);
   }
   return fork(file,args,options);
 }
@@ -195,7 +194,7 @@ function controller(start=launch,paired=false,capacity=localCapacity(),slot=0){
     return record&&{...record};
   }
   return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;},
-    yieldCpu(){if(start===launch)reniceTree(worker?.pid,5);}};
+    yieldCpu(){}};
 }
 const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){
@@ -321,7 +320,7 @@ async function openConsole({manager,projectId,ownerId,readerId,maxInstances,used
   return {origin,readerHeaders:{Authorization:'Bearer '+reader},url:origin+'/#'+secret,headers:{Authorization:'Bearer '+secret},
     detach};
 }
-module.exports={runtime,provision,listen,controller,profile,fleet};
+module.exports={runtime,provision,listen,controller,profile,fleet,clientCpuList,physicalCoreLists};
 if(require.main===module)listen(undefined,{identityFile:process.env.GENESIS_IDENTITY_FILE}).then(service=>{
   console.log('Private Genesis management link',service.url);
   process.once('SIGINT',()=>service.close());process.once('SIGTERM',()=>service.close());

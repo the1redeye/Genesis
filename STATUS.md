@@ -4,7 +4,13 @@ Verified on 2026-12-22. Times below are America/Denver.
 
 Build 105, run `51036968978`, passed every acceptance step on `19c761f`, including `GENESIS_VM_TO_VM_HTTP_PASSED`, writable recovery, provisioning, native management, and the Cloudflare Pages ZIP. The pair server reached heartbeat 36, the client was pinned to CPUs 2,3, the live server was reniced, and both guests completed the private HTTP exchange. That pass does not close the intermittent pair stall. Tag `checkpoint-build-102-ad97` is on `08266ca`. Tag `checkpoint-build-87-ad97` remains on `52cce2a`.
 
-The pair failure is now isolated in `.github/workflows/genesis-pair-regression.yml`. That workflow reuses the Build 105 QEMU WASM unless QEMU source or build configuration changes, then runs `node cloud/test-pair.cjs` until 10 consecutive passes or the first failure. Paired guests and the pair test log host thread state so a stall can be classed as progress, CPU freeze, blocked I/O, memory exhaustion, or a later network error. Boot deadlines and heartbeat requirements are unchanged. Full acceptance has not been restarted for a three-pass streak on this tree. `main` stays unchanged.
+Build 105, run `51036968978`, is preserved as tag `checkpoint-build-105-ad97` on `19c761f`.
+
+The isolated pair regression on `45e5ebb`, run `51047259521`, reused the Build 105 QEMU WASM and passed attempts 1 through 3. Attempt 4 failed at 12:18:57Z. The server reached heartbeat 125, then its CPU log stopped at 77369 bytes. Capacity repair was already complete and no swap RTC request was outstanding. The client kept booting. The runner reported 4 logical CPUs, 2 cores, and 2 threads per core. The live server had been reniced to +5.
+
+Build 106, run `51047270067`, passed the pair step and provisioning, then failed native management. The solo guest printed `GENESIS_PRESSURE_FULL` at 12:18:36Z, completed 4 capacity reads, and then stopped. `localCpuBytes` stayed 52675 and the serial stayed at `GENESIS_PRESSURE_FULL` until the existing boot deadline. Swap RTC outstanding was 0. This solo freeze is a guest CPU stall during capacity verification, not the same dual-guest scheduling stall.
+
+The pair failure is isolated in `.github/workflows/genesis-pair-regression.yml`. Native management is isolated in `.github/workflows/genesis-native-regression.yml`. Both reuse the Build 105 QEMU WASM unless QEMU source or build configuration changes. The pair workflow still requires 10 consecutive `GENESIS_VM_TO_VM_HTTP_PASSED` results. Managed guests log host thread state, capacity reads, and swap RTC outstanding counts. Boot deadlines and heartbeat requirements are unchanged. Full acceptance on the pull request stays paused until the isolated pair test passes 10 consecutive times. `main` stays unchanged.
 
 ## GitHub acceptance
 

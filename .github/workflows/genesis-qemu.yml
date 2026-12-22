@@ -2,25 +2,9 @@ name: Genesis QEMU ISO fabric acceptance
 on:
   push:
     branches: [genesis-v146-build, cursor/machine-init-stall-ad97]
-  pull_request:
-    branches: [genesis-v146-build]
-    paths:
-      - 'genesis-qemu/**'
-      - 'genesis-net/**'
-      - 'genesis-openstack/**'
-      - 'genesis-ram/**'
-      - 'genesis-cpu/**'
-      - 'genesis-rtc/**'
-      - "genesis-control/ballot*.mjs"
-      - "genesis-control/quorum.mjs"
-      - "genesis-control/disk-authority.mjs"
-      - "genesis-control/voter-harness.mjs"
-      - 'tests/linux-iso/**'
-      - 'genesis-storage/disk.mjs'
-      - 'genesis-storage/provider.mjs'
-      - 'genesis-storage/qemu/**'
-      - '.github/workflows/genesis-qemu.yml'
-      - '.github/workflows/ubuntu-archives.sh'
+  # Full acceptance stays paused on the development PR until the isolated
+  # pair regression passes 10 consecutive times. Restore the pull_request
+  # trigger after that gate. Acceptance criteria and timeouts are unchanged.
   workflow_dispatch:
 
 permissions:

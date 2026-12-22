@@ -47,6 +47,8 @@ jobs:
         run: |
           echo "nproc=$(nproc) parallelism=$(node -e 'console.log(require("os").availableParallelism())')"
           lscpu | sed -n '1,20p'
+          lscpu -e
+          for cpu in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(basename "$cpu") siblings=$(cat "$cpu/topology/thread_siblings_list")"; done
           free -h
           test "$(nproc)" -ge 4
       - name: Install browser test dependencies
