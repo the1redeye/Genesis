@@ -322,12 +322,11 @@ async function testPairPinning(){
     owner.create(profile);
     const launched=launches.at(-1);
     assert.ok(launched.args.includes('--pair'));
-    if(process.platform==='linux'&&cores>=4){
+    if(process.platform==='linux'&&cores>=4&&slot){
       assert.equal(launched.options.execPath,'/usr/bin/taskset');
-      assert.deepEqual(launched.options.execArgv.slice(0,2),['-c',slot?'2,3':'0,1']);
-      assert.equal(launched.options.env.GENESIS_PAIR_HOST_CORES,'2');
+      assert.deepEqual(launched.options.execArgv.slice(0,2),['-c','2,3']);
     }else{
-      assert.equal(launched.options.env.GENESIS_PAIR_HOST_CORES,undefined);
+      assert.equal(launched.options.execPath,undefined);
     }
     await owner.stop();
   }

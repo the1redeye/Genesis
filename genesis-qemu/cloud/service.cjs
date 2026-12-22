@@ -13,27 +13,53 @@ function loadCompute(){
   return computeModule;
 }
 const {randomUUID,randomBytes}=require('node:crypto');
-const {fork}=require('node:child_process');
-const {readFileSync}=require('node:fs');
+const {fork,execFileSync}=require('node:child_process');
+const {readFileSync,readdirSync}=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
+function hostCores(){
+  return typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
+}
+function canPinPair(){
+  return process.platform==='linux'&&hostCores()>=4;
+}
+function descendantPids(pid){
+  const seen=new Set([pid]),stack=[pid];
+  while(stack.length){
+    const current=stack.pop();
+    let tasks=[];
+    try{tasks=readdirSync('/proc/'+current+'/task');}catch{continue;}
+    for(const tid of tasks){
+      let kids='';
+      try{kids=readFileSync('/proc/'+current+'/task/'+tid+'/children','utf8');}catch{continue;}
+      for(const kid of kids.trim().split(/\s+/).filter(Boolean).map(Number)){
+        if(!seen.has(kid)){seen.add(kid);stack.push(kid);}
+      }
+    }
+  }
+  return [...seen];
+}
+function pinTree(pid,cpuList){
+  if(!pid||!canPinPair())return;
+  for(const current of descendantPids(pid)){
+    try{execFileSync('/usr/bin/taskset',['-apc',cpuList,String(current)],{stdio:'ignore'});}
+    catch{}
+  }
+  console.error('GENESIS_PAIR_REPIN',pid,cpuList);
+}
 function launch(pair,hardware,slot=0){
   const file=path.join(__dirname,'../smoke/browser-test.cjs');
   const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
   const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
   // Two concurrent QEMU-wasm guests on the same shared CPUs can freeze one
-  // guest while its browser page keeps answering. Pin each paired slot to a
-  // disjoint core pair when the host has enough parallelism, and tell the
-  // guest runtime to size its pthread pool to that pair. The wasm build
-  // prestarts four workers, which oversubscribe a two-core pin.
-  const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
-  if(pair&&process.platform==='linux'&&cores>=4){
-    const cpuList=slot?'2,3':'0,1';
+  // guest while its browser page keeps answering. The first guest boots alone,
+  // so leave it unpinned and keep the runtime's four-worker pthread pool.
+  // Pin the client at spawn, then pin the live server just before the client starts.
+  if(pair&&canPinPair()&&slot){
     options.execPath='/usr/bin/taskset';
-    options.execArgv=['-c',cpuList,process.execPath];
-    options.env.GENESIS_PAIR_HOST_CORES='2';
-    console.error('GENESIS_PAIR_PIN',slot,cpuList);
+    options.execArgv=['-c','2,3',process.execPath];
+    console.error('GENESIS_PAIR_PIN',slot,'2,3');
   }
   return fork(file,args,options);
 }
@@ -174,7 +200,8 @@ function controller(start=launch,paired=false,capacity=localCapacity(),slot=0){
     await exited;
     return record&&{...record};
   }
-  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;}};
+  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;},
+    pin(cpuList){if(start===launch)pinTree(worker?.pid,cpuList);}};
 }
 const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){

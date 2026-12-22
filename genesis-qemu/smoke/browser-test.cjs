@@ -107,25 +107,6 @@ const server=http.createServer(async(req,res)=>{
      }
    }
    page=await browser.newPage();
-   const pairCores=Number(process.env.GENESIS_PAIR_HOST_CORES||0);
-   if(paired&&pairCores>=2){
-     // Match the pinned core pair. The compiled runtime always prestarts four
-     // QEMU workers, which can stall MTTCG when those workers share two CPUs.
-     await page.addInitScript(cores=>{
-       Object.defineProperty(Navigator.prototype,'hardwareConcurrency',{configurable:true,get:()=>cores});
-     },pairCores);
-     await page.route(/\/qemu\/out\.js(?:\?|$)/,async route=>{
-       const response=await route.fetch();
-       const original=await response.text();
-       const body=original.replace('var pthreadPoolSize=4','var pthreadPoolSize='+pairCores);
-       if(body===original)throw Error('Paired QEMU runtime is missing the pthread pool initializer');
-       const headers={...response.headers()};
-       delete headers['content-encoding'];
-       delete headers['content-length'];
-       await route.fulfill({status:response.status(),headers,body});
-     });
-     console.log('GENESIS_PAIR_PTHREAD_POOL',pairCores);
-   }
    if(managed){
      netPeer=await browser.newPage();
      await netPeer.goto('http://127.0.0.1:'+server.address().port+'/genesis-rtc/peer.html');
