@@ -1,5 +1,8 @@
 # Genesis local paths — Windows desktop at D:\Peoples\Genesis
 # Dot-source from PowerShell:  . .\.cursor\setup-genesis-env.ps1
+# If dot-sourcing fails in PowerShell, use Genesis-Dev-Shell.bat or:
+#   Set-ExecutionPolicy -Scope Process Bypass -Force
+#   . .\.cursor\setup-genesis-env.ps1
 $ErrorActionPreference = 'Stop'
 
 $script:GenesisRoot = if ($env:GENESIS_ROOT) { $env:GENESIS_ROOT } else { 'D:\Peoples\Genesis' }

@@ -146,11 +146,16 @@ Shell scripts such as `build-qemu.sh` and `source setup-genesis-env.sh` run in *
 
 ```powershell
 cd D:\Peoples\Genesis
+# If dot-sourcing .ps1 fails (execution policy), use either:
+Set-ExecutionPolicy -Scope Process Bypass -Force
 . .\.cursor\setup-genesis-env.ps1
-node genesis-net\test-ip.mjs
-node genesis-control\test-quorum.mjs
-node genesis-ram\test.mjs
+# Or skip .ps1 entirely:
+.\Genesis-Run.bat node genesis-net\test-ip.mjs
+.\Genesis-Run.bat node genesis-control\test-quorum.mjs
+.\Genesis-Run.bat node genesis-ram\test.mjs
 ```
+
+**Dev shell with env loaded:** double-click **`Genesis-Dev-Shell.bat`** (repo root).
 
 Preview UI (Git Bash):
 
