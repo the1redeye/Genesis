@@ -17,6 +17,18 @@ function Require-Command($name) {
   }
 }
 
+# npm/npx are .ps1 shims on Windows; Restricted execution policy blocks them. Use .cmd instead.
+function Invoke-Npm {
+  $npm = if (Get-Command npm.cmd -ErrorAction SilentlyContinue) { 'npm.cmd' } else { 'npm' }
+  & $npm @Args
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+function Invoke-Npx {
+  $npx = if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { 'npx.cmd' } else { 'npx' }
+  & $npx @Args
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 $parent = Split-Path -Parent $GenesisRoot
 if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
 
@@ -53,8 +65,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 
 Set-Location -LiteralPath (Join-Path $GenesisRoot 'genesis-qemu')
-npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
-npx playwright install chromium
+Invoke-Npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
+Invoke-Npx playwright install chromium
 
 Set-Location -LiteralPath $GenesisRoot
 bash .cursor/install.sh

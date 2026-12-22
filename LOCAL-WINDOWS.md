@@ -23,6 +23,16 @@ Cloud Agent VMs are fine for CI-style checks, but full QEMU/Emscripten builds, D
 
 Optional: set Docker Desktop **disk image location** to D: in Settings → Resources, so Docker’s own data does not fill C:.
 
+## PowerShell and npm
+
+If `npm -v` fails with *running scripts is disabled*, either allow scripts for your user:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+or use the `.cmd` shims (always works): `npm.cmd -v`, `npx.cmd -v`. The bootstrap script uses `.cmd` automatically.
+
 ## First-time setup
 
 In **PowerShell**:
