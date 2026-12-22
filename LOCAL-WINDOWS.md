@@ -36,6 +36,13 @@ cd D:\Peoples\Genesis
 node .cursor\genesis-preview-server.mjs
 ```
 
+Use **http://127.0.0.1:8788/** (same tab). The home page green items are **links** into the Linux console, not instant actions.
+
+After you click one:
+
+- **Terminal + boot** need the QEMU WASM build (`genesis-qemu\build-output`). Until then the status box on the home page explains what is missing.
+- On the console page, **hardware buttons stay disabled** until **Stage** is `running` (Linux boot can take several minutes). Open **Diagnostic JSON** if Stage stays `start` or `failed`.
+
 To silence repeat alerts, add a Norton **exclusion** for folder `D:\Peoples\Genesis` (or only `D:\Peoples\Genesis\.cursor`) under *Settings → Antivirus → Scans and Risks → Exclusions*.
 
 ## Prerequisites
