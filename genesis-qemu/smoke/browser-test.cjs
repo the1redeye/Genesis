@@ -146,21 +146,13 @@ const server=http.createServer(async(req,res)=>{
    await page.goto('http://127.0.0.1:'+server.address().port+'/smoke/index.html?'+query,{waitUntil:'domcontentloaded'});
    const bootTimeout=writableMode?2520000:distributedMode?1260000:linuxMode?900000:210000;
    const bootStarted=Date.now();
-   // Keep the booting guest and its RTC provider pages scheduled. A second
-   // managed Chromium already calls bringToFront after it passes; without the
-   // same treatment during boot, the client stalls in anonymous pressure while
-   // the live server keeps running.
-   const warmPages=[page,...(netPeer?[netPeer]:[]),
-     ...(swapHarness?.members||[]).map(m=>m.page),
-     ...(rtcHarness?.members||[]).map(m=>m.page),
-     ...browserRamPages];
-   let warmIndex=0;
+   // Keep the booting guest page scheduled the same way the managed heartbeat
+   // loop does after pass. Do not rotate bringToFront across RTC peers; that
+   // adds noise without preventing a QEMU-wasm freeze under dual-guest load.
    while(Date.now()-bootStarted<bootTimeout){
      await page.bringToFront();
-     const peer=warmPages[warmIndex++%warmPages.length];
-     if(peer&&peer!==page&&!peer.isClosed())await peer.bringToFront().catch(()=>{});
      const live=await page.evaluate(()=>window.genesisBootReport||null);
-     if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,localCpuBytes:live.localCpuBytes??-1,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
      if(live&&['passed','failed'].includes(live.stage))break;
      await new Promise(r=>setTimeout(r,managed||writableMode?500:5000));
    }

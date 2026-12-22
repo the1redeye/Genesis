@@ -443,7 +443,11 @@ try {
     report.guestKernel=proof.kernel;report.heartbeatCount=proof.heartbeats;
     report.guestProof=proof.marker||'';
     report.serialTail=debug.slice(-4096);
-    try{report.localCpuTail=mod.FS.readFile('/genesis-local-cpu.log',{encoding:'utf8'}).slice(-4000);}catch{report.localCpuTail='';}
+    try{
+      const cpuLog=mod.FS.readFile('/genesis-local-cpu.log');
+      report.localCpuBytes=cpuLog.length;
+      report.localCpuTail=(typeof cpuLog==='string'?cpuLog:new TextDecoder().decode(cpuLog)).slice(-4000);
+    }catch{report.localCpuTail='';report.localCpuBytes=-1;}
     return proof;
   };
   while(performance.now()<deadline && report.stage!=='failed'){
@@ -452,6 +456,7 @@ try {
       try{terminal.write(debug.slice(serialShown).replace(/\n/g,'\r\n'));}catch{}
       serialShown=debug.length;
     }
+    try{report.localCpuBytes=mod.FS.readFile('/genesis-local-cpu.log').length;}catch{report.localCpuBytes=-1;}
     const proof=linuxMode?linuxProof(debug):null;
     if(!linuxMode)report.guestProof=debug.slice(-512);
     diagnostics();

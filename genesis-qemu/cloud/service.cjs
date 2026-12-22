@@ -15,12 +15,22 @@ function loadCompute(){
 const {randomUUID,randomBytes}=require('node:crypto');
 const {fork}=require('node:child_process');
 const {readFileSync}=require('node:fs');
+const os=require('node:os');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
-function launch(pair,hardware){
-  return fork(path.join(__dirname,'../smoke/browser-test.cjs'),
-    ['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])],
-    {env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']});
+function launch(pair,hardware,slot=0){
+  const file=path.join(__dirname,'../smoke/browser-test.cjs');
+  const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
+  const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
+  // Two concurrent QEMU-wasm guests on the same shared CPUs can freeze one
+  // guest while its browser page keeps answering. Pin each paired slot to a
+  // disjoint core pair when the host has enough parallelism.
+  const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
+  if(pair&&process.platform==='linux'&&cores>=4){
+    options.execPath='/usr/bin/taskset';
+    options.execArgv=['-c',slot? '2,3':'0,1',process.execPath];
+  }
+  return fork(file,args,options);
 }
 const {createPool}=require('../../genesis-pool/pool.cjs');
 // The built-in contributor shares the owner's lifetime. This fixed lab
@@ -31,7 +41,7 @@ function localCapacity(){
   pool.join('local',{vcpus:2,memoryMiB:512});
   return pool.cloud;
 }
-function controller(start=launch,paired=false,capacity=localCapacity()){
+function controller(start=launch,paired=false,capacity=localCapacity(),slot=0){
   let onActive=()=>{};
   const calls=new Map();
   function cancel(){
@@ -77,7 +87,7 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
          vcpus!==profile.vcpus||memoryMiB!==profile.memoryMiB)
         error(503,'Invalid Genesis allocation');
       hardware=Object.freeze({id:reservation,vcpus,memoryMiB});
-      child=start(paired,hardware);
+      child=start(paired,hardware,slot);
     }
     catch(e){capacity.release(reservation);reservation=null;throw e;}
     worker=child;instance=record;
@@ -163,7 +173,7 @@ function controller(start=launch,paired=false,capacity=localCapacity()){
 }
 const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){
-  return fleet(controller(start,true,capacity),controller(start,true,capacity));
+  return fleet(controller(start,true,capacity,0),controller(start,true,capacity,1));
 }
 // One local project per manager. Membership is issued by the host, never by the request.
 const projects=new WeakMap();
