@@ -74,38 +74,49 @@ function Install-PlaywrightFromZip {
   param([string]$ZipPath, [string]$FolderName, [string]$ExeRel)
   if (-not (Test-Path -LiteralPath $ZipPath)) { return $false }
   $base = $env:PLAYWRIGHT_BROWSERS_PATH
+  if (-not $base) { throw 'PLAYWRIGHT_BROWSERS_PATH not set' }
   $dest = Join-Path $base $FolderName
-  Write-Host "==> Installing $FolderName from zip: $ZipPath"
+  $exe = Join-Path $dest $ExeRel
+  if (Test-Path -LiteralPath $exe) {
+    Write-Host "==> $FolderName already present: $exe"
+    return $true
+  }
+  Write-Host "==> Unzip $FolderName from: $ZipPath"
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   & tar -xf $ZipPath -C $dest
-  $exe = Join-Path $dest $ExeRel
   if (-not (Test-Path -LiteralPath $exe)) {
-    Write-Warning "Expected $exe after unzip; fix layout (chrome-win folder under $FolderName)."
+    $found = Get-ChildItem -LiteralPath $dest -Recurse -Filter (Split-Path $ExeRel -Leaf) -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) {
+      Write-Warning "Found $($found.FullName) but expected $exe - move chrome-win under $FolderName."
+    } else {
+      Write-Warning "Missing $exe after unzip."
+    }
     return $false
   }
   Write-Host "    OK $exe"
   return $true
 }
 
+$peoplesDir = Split-Path $GenesisRoot -Parent
+$chromiumZip = Join-Path $peoplesDir 'chromium-win64.zip'
+$headlessZip = Join-Path $peoplesDir 'chromium-headless-shell-win64.zip'
+
 Set-Location -LiteralPath (Join-Path $GenesisRoot 'genesis-qemu')
 Write-Host '==> npm install (playwright, xterm)...'
+$env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'
 Invoke-Npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
 
-$headlessZip = Join-Path (Split-Path $GenesisRoot -Parent) 'chromium-headless-shell-win64.zip'
-$chromiumZip = Join-Path (Split-Path $GenesisRoot -Parent) 'chromium-win64.zip'
-$usedZip = Install-PlaywrightFromZip -ZipPath $headlessZip -FolderName 'chromium_headless_shell-1169' -ExeRel 'chrome-win\headless_shell.exe'
-if (-not $usedZip) {
-  Write-Host '==> npx playwright install chromium (may take several minutes; Norton can slow this)...'
-  Invoke-Npx playwright install chromium
-} else {
-  Write-Host '==> Skipping chromium download; using zip under D:\Peoples'
-}
+$haveChromium = Install-PlaywrightFromZip -ZipPath $chromiumZip -FolderName 'chromium-1169' -ExeRel 'chrome-win\chrome.exe'
+$haveHeadless = Install-PlaywrightFromZip -ZipPath $headlessZip -FolderName 'chromium_headless_shell-1169' -ExeRel 'chrome-win\headless_shell.exe'
 
-if (Test-Path -LiteralPath $chromiumZip) {
-  Install-PlaywrightFromZip -ZipPath $chromiumZip -FolderName 'chromium-1169' -ExeRel 'chrome-win\chrome.exe' | Out-Null
-} else {
-  Write-Host '==> npx playwright install chromium-headless-shell (optional full browser: place chromium-win64.zip in D:\Peoples)'
-  Invoke-Npx playwright install chromium 2>$null
+if (-not $haveChromium) {
+  Write-Host '==> No chromium-win64.zip (or unzip failed). Place zip at:'
+  Write-Host "    $chromiumZip"
+  Write-Host '==> Trying npx playwright install chromium (often hangs with Norton; prefer the zip)...'
+  Invoke-Npx playwright install chromium
+}
+if (-not $haveHeadless) {
+  Write-Host '==> Optional headless zip not found; skipping online headless install unless needed by tests.'
 }
 
 Set-Location -LiteralPath $GenesisRoot
