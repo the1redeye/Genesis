@@ -33,7 +33,18 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 or use the `.cmd` shims (always works): `npm.cmd -v`, `npx.cmd -v`. The bootstrap script uses `.cmd` automatically.
 
-## First-time setup
+## One-click setup (do everything)
+
+1. Clone once to `D:\Peoples\Genesis` (see below if needed).
+2. Optional: put browser zips next to the repo (avoids hung downloads):
+   - `D:\Peoples\chromium-headless-shell-win64.zip`
+   - `D:\Peoples\chromium-win64.zip`
+3. **Double-click** `D:\Peoples\Genesis\Setup-Genesis.bat`  
+   Or from Explorer: run as administrator only if `bash`/`tar` fail.
+
+No execution-policy changes needed. Progress prints step by step; ends with `genesis-net` test when launched via the `.bat`.
+
+## First-time setup (manual)
 
 In **PowerShell**:
 

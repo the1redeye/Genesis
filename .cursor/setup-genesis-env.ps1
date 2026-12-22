@@ -3,6 +3,9 @@
 $ErrorActionPreference = 'Stop'
 
 $script:GenesisRoot = if ($env:GENESIS_ROOT) { $env:GENESIS_ROOT } else { 'D:\Peoples\Genesis' }
+if (-not (Test-Path -LiteralPath $GenesisRoot)) {
+  throw "GENESIS_ROOT not found: $GenesisRoot. Clone repo or set `$env:GENESIS_ROOT."
+}
 $script:GenesisWorkRoot = if ($env:GENESIS_WORK_ROOT) { $env:GENESIS_WORK_ROOT } else {
   Join-Path $GenesisRoot '.cache'
 }

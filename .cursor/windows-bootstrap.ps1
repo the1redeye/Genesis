@@ -4,12 +4,17 @@
 #   cd D:\Peoples\Genesis
 #   .\.cursor\windows-bootstrap.ps1
 param(
-  [string]$GenesisRoot = 'D:\Peoples\Genesis',
+  [string]$GenesisRoot = '',
   [string]$RepoUrl = 'https://github.com/the1redeye/Genesis.git',
   [string]$Branch = 'genesis-v146-build'
 )
 
 $ErrorActionPreference = 'Stop'
+
+if (-not $GenesisRoot) {
+  $GenesisRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+}
+Write-Host "==> Genesis root: $GenesisRoot"
 
 function Require-Command($name) {
   if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
@@ -49,6 +54,7 @@ $setupPs1 = Join-Path $GenesisRoot '.cursor\setup-genesis-env.ps1'
 if (-not (Test-Path -LiteralPath $setupPs1)) {
   throw "Missing $setupPs1. Run: git pull origin genesis-v146-build"
 }
+$env:GENESIS_ROOT = $GenesisRoot
 . $setupPs1
 
 Require-Command git
@@ -64,11 +70,46 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
   Write-Warning "Docker not on PATH. bash genesis-qemu/build-qemu.sh needs Docker Desktop + WSL2 backend."
 }
 
+function Install-PlaywrightFromZip {
+  param([string]$ZipPath, [string]$FolderName, [string]$ExeRel)
+  if (-not (Test-Path -LiteralPath $ZipPath)) { return $false }
+  $base = $env:PLAYWRIGHT_BROWSERS_PATH
+  $dest = Join-Path $base $FolderName
+  Write-Host "==> Installing $FolderName from zip: $ZipPath"
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  & tar -xf $ZipPath -C $dest
+  $exe = Join-Path $dest $ExeRel
+  if (-not (Test-Path -LiteralPath $exe)) {
+    Write-Warning "Expected $exe after unzip; fix layout (chrome-win folder under $FolderName)."
+    return $false
+  }
+  Write-Host "    OK $exe"
+  return $true
+}
+
 Set-Location -LiteralPath (Join-Path $GenesisRoot 'genesis-qemu')
+Write-Host '==> npm install (playwright, xterm)...'
 Invoke-Npm install --no-save --package-lock=false playwright@1.52.0 xterm@5.3.0 xterm-pty@0.10.1
-Invoke-Npx playwright install chromium
+
+$headlessZip = Join-Path (Split-Path $GenesisRoot -Parent) 'chromium-headless-shell-win64.zip'
+$chromiumZip = Join-Path (Split-Path $GenesisRoot -Parent) 'chromium-win64.zip'
+$usedZip = Install-PlaywrightFromZip -ZipPath $headlessZip -FolderName 'chromium_headless_shell-1169' -ExeRel 'chrome-win\headless_shell.exe'
+if (-not $usedZip) {
+  Write-Host '==> npx playwright install chromium (may take several minutes; Norton can slow this)...'
+  Invoke-Npx playwright install chromium
+} else {
+  Write-Host '==> Skipping chromium download; using zip under D:\Peoples'
+}
+
+if (Test-Path -LiteralPath $chromiumZip) {
+  Install-PlaywrightFromZip -ZipPath $chromiumZip -FolderName 'chromium-1169' -ExeRel 'chrome-win\chrome.exe' | Out-Null
+} else {
+  Write-Host '==> npx playwright install chromium-headless-shell (optional full browser: place chromium-win64.zip in D:\Peoples)'
+  Invoke-Npx playwright install chromium 2>$null
+}
 
 Set-Location -LiteralPath $GenesisRoot
+Write-Host '==> bash .cursor/install.sh ...'
 bash .cursor/install.sh
 
 Write-Host ''
