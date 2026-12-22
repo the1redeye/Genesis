@@ -20,6 +20,7 @@ function fleet(server,client){
   function add(spec){
     if(server.get()?.state!=='ACTIVE'||live(client.get())||link)
       fail(409,'Start a fresh active server first');
+    server.yieldCpu?.();
     return client.create(spec,'genesis-client');
   }
   function snapshot(){

@@ -13,26 +13,47 @@ function loadCompute(){
   return computeModule;
 }
 const {randomUUID,randomBytes}=require('node:crypto');
-const {fork}=require('node:child_process');
-const {readFileSync}=require('node:fs');
+const {fork,execFileSync}=require('node:child_process');
+const {readFileSync,readdirSync}=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const profile={image:'genesis-linux-x86_64',vcpus:1,memoryMiB:256};
+function descendantPids(pid){
+  const seen=new Set([pid]),stack=[pid];
+  while(stack.length){
+    const current=stack.pop();
+    let tasks=[];
+    try{tasks=readdirSync('/proc/'+current+'/task');}catch{continue;}
+    for(const tid of tasks){
+      let kids='';
+      try{kids=readFileSync('/proc/'+current+'/task/'+tid+'/children','utf8');}catch{continue;}
+      for(const kid of kids.trim().split(/\s+/).filter(Boolean).map(Number)){
+        if(!seen.has(kid)){seen.add(kid);stack.push(kid);}
+      }
+    }
+  }
+  return [...seen];
+}
+function reniceTree(pid,value){
+  if(!pid||process.platform!=='linux')return;
+  for(const current of descendantPids(pid)){
+    try{execFileSync('renice',['-n',String(value),'-p',String(current)],{stdio:'ignore'});}catch{}
+  }
+  console.error('GENESIS_PAIR_RENICE',pid,value);
+}
 function launch(pair,hardware,slot=0){
   const file=path.join(__dirname,'../smoke/browser-test.cjs');
   const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
   const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
-  // Two concurrent QEMU-wasm guests on the same shared CPUs can freeze one
-  // guest while its browser page keeps answering. Pin each paired slot at
-  // spawn to a disjoint core pair. Leaving the server unpinned let the client
-  // boot crawl and then stalled the server heartbeat at 166. Do not re-pin a
-  // live guest, and keep the wasm runtime's four-worker pthread pool.
+  // A two-core spawn pin can freeze the solo pair server during kernel start.
+  // Leave that server unpinned. Pin only the client, then lower the live
+  // server's priority without changing its CPU affinity so its heartbeat
+  // can continue while the client boots.
   const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
-  if(pair&&process.platform==='linux'&&cores>=4){
-    const cpuList=slot?'2,3':'0,1';
+  if(pair&&process.platform==='linux'&&cores>=4&&slot){
     options.execPath='/usr/bin/taskset';
-    options.execArgv=['-c',cpuList,process.execPath];
-    console.error('GENESIS_PAIR_PIN',slot,cpuList);
+    options.execArgv=['-c','2,3',process.execPath];
+    console.error('GENESIS_PAIR_PIN',slot,'2,3');
   }
   return fork(file,args,options);
 }
@@ -173,7 +194,8 @@ function controller(start=launch,paired=false,capacity=localCapacity(),slot=0){
     await exited;
     return record&&{...record};
   }
-  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;}};
+  return {get,create,stop,health,rpc,whenActive(fn){onActive=fn;},
+    yieldCpu(){if(start===launch)reniceTree(worker?.pid,5);}};
 }
 const {fleet}=require('./fleet.cjs');
 function provision(capacity=localCapacity(),start=launch){
