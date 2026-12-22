@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Genesis phone test</title>
+<!--GENESIS_PREVIEW_STATUS_INJECT-->
 <style>
 body{margin:0;background:#0c1720;color:#f3f7f9;font:16px/1.5 system-ui;padding:16px}
 h1{font-size:1.4rem} a,button{display:block;margin:10px 0;padding:12px;border-radius:10px;background:#78e7ca;color:#082229;text-decoration:none;font-weight:700;border:0;width:100%;text-align:center}
@@ -18,15 +19,31 @@ p{color:#b2c6d0} pre{white-space:pre-wrap;background:#122633;padding:12px;border
 <pre id="note">Checking preview server...</pre>
 <script type="module">
 const note = document.getElementById('note');
-try {
-  const r = await fetch('/genesis-preview-status.json').then(x => x.json());
+function show(r) {
+  if (!r) return false;
   if (r.smokeReady) {
     note.textContent = 'Ready. Click a green link above. On the console page, buttons stay grey until Stage shows running (Linux boot can take several minutes).';
   } else {
     note.textContent = 'Partial setup:\n' + JSON.stringify({ vendor: r.vendorOk, qemuWasm: r.qemuOk, linuxIso: r.fixturesOk }, null, 2) + '\n\n' + (r.hint || '');
   }
-} catch (e) {
-  note.textContent = 'Could not read /genesis-preview-status.json — keep Start-Preview.bat open and use http://127.0.0.1:8788/ (not a file:// page).';
+  return true;
+}
+if (!show(window.__GENESIS_PREVIEW_STATUS__)) {
+  try {
+    const res = await fetch('/genesis-preview-status.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    show(await res.json());
+  } catch (e) {
+    note.textContent =
+      'Preview server mismatch or not running.\n\n' +
+      '1) Close every Genesis preview console window (Ctrl+C).\n' +
+      '2) cd D:\\Peoples\\Genesis\n' +
+      '3) git pull origin genesis-v146-build\n' +
+      '4) Double-click Start-Preview.bat again\n' +
+      '5) Open ONLY http://127.0.0.1:8788/ (refresh with Ctrl+F5)\n\n' +
+      'In the preview window you should see: GENESIS_PREVIEW_LISTENING\n' +
+      'Optional check in another PowerShell: curl http://127.0.0.1:8788/genesis-preview-status.json';
+  }
 }
 document.querySelectorAll('a[href^="/smoke"]').forEach(a => {
   a.addEventListener('click', () => { note.textContent = 'Opening console… boot is slow; expand Diagnostic JSON if Stage stays at start.'; });

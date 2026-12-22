@@ -49,11 +49,14 @@ function vendorFiles() {
   };
 }
 
+const PREVIEW_BUILD = '2025-12-22-inject';
+
 function isoHeaders(res, ext) {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Genesis-Preview', PREVIEW_BUILD);
   if (ext) res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
 }
 
@@ -127,12 +130,31 @@ const server = http.createServer((req, res) => {
   if (pathname === '/genesis-preview-status.json' && req.method === 'GET') {
     return sendJson(res, 200, readiness());
   }
+  if (pathname === '/genesis-preview-health' && req.method === 'GET') {
+    isoHeaders(res, '.txt');
+    res.writeHead(200);
+    res.end(`ok ${PREVIEW_BUILD}\n`);
+    return;
+  }
 
   const file = resolvePath(pathname);
   if (!file) {
     isoHeaders(res);
     res.writeHead(404);
     res.end('not found');
+    return;
+  }
+
+  const indexPath = path.join(qemuRoot, 'pages', 'index.html');
+  if (file === indexPath) {
+    let html = fs.readFileSync(file, 'utf8');
+    const inject = `<script>window.__GENESIS_PREVIEW_STATUS__=${JSON.stringify(readiness())};</script>`;
+    html = html.includes('<!--GENESIS_PREVIEW_STATUS_INJECT-->')
+      ? html.replace('<!--GENESIS_PREVIEW_STATUS_INJECT-->', inject)
+      : inject + html;
+    isoHeaders(res, '.html');
+    res.setHeader('Content-Length', Buffer.byteLength(html, 'utf8'));
+    res.end(html);
     return;
   }
 
