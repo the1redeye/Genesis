@@ -90,7 +90,10 @@ const server=http.createServer(async(req,res)=>{
      '--disable-renderer-backgrounding',
      '--disable-backgrounding-occluded-windows',
      '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
-     '--disable-hang-monitor'
+     '--disable-hang-monitor',
+     // Paired guests share a two-core pin. Extra renderer threads compete with
+     // the four QEMU workers and can freeze boot or stall the live heartbeat.
+     ...(paired?['--renderer-process-limit=2','--num-raster-threads=1']:[] )
    ]});
    const browserRamPages=[];
    if(browserRamMode){

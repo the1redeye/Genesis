@@ -23,15 +23,16 @@ function launch(pair,hardware,slot=0){
   const args=['--linux-iso','--socket-peers','--writable-disk','--loss-on-write','--managed',...(pair?['--pair']:[])];
   const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
   // Two concurrent QEMU-wasm guests on the same shared CPUs can freeze one
-  // guest while its browser page keeps answering. The first guest boots alone,
-  // so leave it unpinned: a two-core spawn pin froze that solo guest after
-  // GENESIS_DISK_DEVICE_OK. Pin only the client, and never change a live
-  // guest's affinity. Keep the wasm runtime's four-worker pthread pool.
+  // guest while its browser page keeps answering. Pin each paired slot at
+  // spawn to a disjoint core pair. Leaving the server unpinned let the client
+  // boot crawl and then stalled the server heartbeat at 166. Do not re-pin a
+  // live guest, and keep the wasm runtime's four-worker pthread pool.
   const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
-  if(pair&&process.platform==='linux'&&cores>=4&&slot){
+  if(pair&&process.platform==='linux'&&cores>=4){
+    const cpuList=slot?'2,3':'0,1';
     options.execPath='/usr/bin/taskset';
-    options.execArgv=['-c','2,3',process.execPath];
-    console.error('GENESIS_PAIR_PIN',slot,'2,3');
+    options.execArgv=['-c',cpuList,process.execPath];
+    console.error('GENESIS_PAIR_PIN',slot,cpuList);
   }
   return fork(file,args,options);
 }
