@@ -85,6 +85,9 @@ export function capacityStore(peers,report,lossTest=null){
       for(let i=0;i<count;i++)if(pending.delete(first+i))state.replacedByWrite++;
     }
     state.writtenSlots=hashes.size;state.puts++;
+    // Pressure fills issue thousands of encoded writes on the page thread.
+    // Yield so the pinned QEMU workers can keep the guest moving.
+    if((state.puts&3)===0)await new Promise(r=>setTimeout(r,0));
   }
   async function reconstruct(first,count,indices,expected){
     const replies=await Promise.allSettled(indices.map(j=>request(peers[j],first,count)));
