@@ -130,9 +130,22 @@ export GENESIS_WORK_ROOT='D:/Peoples/Genesis/.cache'
 source .cursor/setup-genesis-env.sh
 ```
 
+## PowerShell vs Git Bash paths
+
+| Shell | Go to the repo |
+| --- | --- |
+| **PowerShell** | `cd D:\Peoples\Genesis` |
+| **Git Bash** | `cd /d/Peoples/Genesis` |
+
+`/d/Peoples/...` **does not work in PowerShell** (it looks for `C:\d\Peoples\...`).  
+Shell scripts such as `build-qemu.sh` and `source setup-genesis-env.sh` run in **Git Bash**, not PowerShell.
+
+**QEMU build (easiest):** double-click **`Build-QEMU.bat`** at the repo root (Docker Desktop must be running).
+
 ## Common commands (from repo root)
 
 ```powershell
+cd D:\Peoples\Genesis
 . .\.cursor\setup-genesis-env.ps1
 node genesis-net\test-ip.mjs
 node genesis-control\test-quorum.mjs
@@ -147,11 +160,15 @@ bash -l .cursor/start.sh
 # http://127.0.0.1:8788/
 ```
 
-Full patched QEMU build (Git Bash, Docker running):
+Full patched QEMU build (Docker Desktop running):
+
+- **Windows:** double-click **`Build-QEMU.bat`**, or in Git Bash:
 
 ```bash
+cd /d/Peoples/Genesis
+source .cursor/setup-genesis-env.sh
 cd genesis-qemu
-bash build-qemu.sh
+./build-qemu.sh
 ```
 
 See `genesis-qemu/README.md` for acceptance test sequences.
