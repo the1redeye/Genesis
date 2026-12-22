@@ -56,12 +56,27 @@ git pull
 
 ## Every new terminal session
 
-**PowerShell:**
+**Easiest (bypasses script policy):** double-click or run from cmd:
+
+```bat
+D:\Peoples\Genesis\.cursor\Genesis-Dev-Shell.bat
+```
+
+**PowerShell** (same window — run Bypass **before** dot-sourcing):
 
 ```powershell
 cd D:\Peoples\Genesis
+Set-ExecutionPolicy -Scope Process Bypass -Force
 . .\.cursor\setup-genesis-env.ps1
 ```
+
+**One-time (recommended):** allow your own scripts:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Then `. .\.cursor\setup-genesis-env.ps1` works in every new window.
 
 **Git Bash:**
 
