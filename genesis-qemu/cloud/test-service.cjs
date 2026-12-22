@@ -293,4 +293,43 @@ async function testLaunchSettings(){
   assert.equal(owner.get().hardware,null);
   console.log('GENESIS_LAUNCH_SETTINGS_PASSED');
 }
-testLaunchSettings().catch(e=>{console.error(e);process.exitCode=1;});
+testLaunchSettings().then(testPairPinning).catch(e=>{console.error(e);process.exitCode=1;});
+
+async function testPairPinning(){
+  const os=require('node:os');
+  const cp=require('node:child_process');
+  const key=require.resolve('./service.cjs');
+  const saved=require.cache[key],original=cp.fork;
+  const launches=[];
+  let realController;
+  try{
+    delete require.cache[key];
+    cp.fork=(path,args,options)=>{
+      launches.push({args,options});
+      const worker=new EventEmitter();
+      worker.send=m=>{assert.equal(m,'stop');worker.emit('close');};
+      worker.connected=true;
+      return worker;
+    };
+    realController=require('./service.cjs').controller;
+  }finally{
+    cp.fork=original;
+    require.cache[key]=saved;
+  }
+  const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
+  for(const slot of [0,1]){
+    const owner=realController(undefined,true,undefined,slot);
+    owner.create(profile);
+    const launched=launches.at(-1);
+    assert.ok(launched.args.includes('--pair'));
+    if(process.platform==='linux'&&cores>=4){
+      assert.equal(launched.options.execPath,'/usr/bin/taskset');
+      assert.deepEqual(launched.options.execArgv.slice(0,2),['-c',slot?'2,3':'0,1']);
+      assert.equal(launched.options.env.GENESIS_PAIR_HOST_CORES,'2');
+    }else{
+      assert.equal(launched.options.env.GENESIS_PAIR_HOST_CORES,undefined);
+    }
+    await owner.stop();
+  }
+  console.log('GENESIS_PAIR_PIN_SETTINGS_PASSED');
+}

@@ -24,11 +24,16 @@ function launch(pair,hardware,slot=0){
   const options={env:{...process.env,GENESIS_HARDWARE:JSON.stringify(hardware)},stdio:['ignore','inherit','inherit','ipc']};
   // Two concurrent QEMU-wasm guests on the same shared CPUs can freeze one
   // guest while its browser page keeps answering. Pin each paired slot to a
-  // disjoint core pair when the host has enough parallelism.
+  // disjoint core pair when the host has enough parallelism, and tell the
+  // guest runtime to size its pthread pool to that pair. The wasm build
+  // prestarts four workers, which oversubscribe a two-core pin.
   const cores=typeof os.availableParallelism==='function'?os.availableParallelism():os.cpus().length;
   if(pair&&process.platform==='linux'&&cores>=4){
+    const cpuList=slot?'2,3':'0,1';
     options.execPath='/usr/bin/taskset';
-    options.execArgv=['-c',slot? '2,3':'0,1',process.execPath];
+    options.execArgv=['-c',cpuList,process.execPath];
+    options.env.GENESIS_PAIR_HOST_CORES='2';
+    console.error('GENESIS_PAIR_PIN',slot,cpuList);
   }
   return fork(file,args,options);
 }
