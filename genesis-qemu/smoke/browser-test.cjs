@@ -2,6 +2,7 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {createSocketHarness}=require('./socket-harness.cjs');
+const {report:pairHost}=require('../cloud/pair-diag.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
 const writeLoss=process.argv.includes('--loss-on-write');
 const writableMode=process.argv.includes('--writable-disk');
@@ -152,10 +153,20 @@ const server=http.createServer(async(req,res)=>{
    // Keep the booting guest page scheduled the same way the managed heartbeat
    // loop does after pass. Do not rotate bringToFront across RTC peers; that
    // adds noise without preventing a QEMU-wasm freeze under dual-guest load.
+   let lastCpuBytes=-1,cpuChanged=Date.now(),hostSampled=0;
    while(Date.now()-bootStarted<bootTimeout){
      await page.bringToFront();
      const live=await page.evaluate(()=>window.genesisBootReport||null);
      if((distributedMode||managed)&&live)console.log('GENESIS_LIVE_REPORT',JSON.stringify({stage:live.stage,heartbeats:live.heartbeatCount||0,cpuEpoch:live.cpuEpoch||0,cpuGrants:live.cpuGrants||0,ramFills:live.ramFills||0,providerFills:live.ramProviderFills||0,commits:live.ramCommits||0,capacityWritten:live.capacity?.writtenSlots||0,capacityPuts:live.capacity?.puts||0,localCpuBytes:live.localCpuBytes??-1,fabric:live.fabricDiag||null,ramMailboxFailures:live.ramMailboxFailures||0,cpuMailboxFailures:live.cpuMailboxFailures||0,lastRamError:live.lastRamError||null,lastCpuError:live.lastCpuError||null,serial:(live.serialTail||'').slice(-120)}));
+     if(paired&&live){
+       const cpuBytes=live.localCpuBytes??-1;
+       if(cpuBytes!==lastCpuBytes){lastCpuBytes=cpuBytes;cpuChanged=Date.now();}
+       const frozen=Date.now()-cpuChanged>15000;
+       if(frozen||Date.now()-hostSampled>=5000){
+         pairHost(frozen?'guest-cpu-frozen':'guest-boot',process.pid,{full:frozen,frozen,guest:{stage:live.stage,heartbeats:live.heartbeatCount||0,localCpuBytes:cpuBytes,capacityWritten:live.capacity?.writtenSlots||0,serial:(live.serialTail||'').slice(-80)}});
+         hostSampled=Date.now();
+       }
+     }
      if(live&&['passed','failed'].includes(live.stage))break;
      await new Promise(r=>setTimeout(r,managed||writableMode?500:5000));
    }
@@ -326,20 +337,28 @@ const server=http.createServer(async(req,res)=>{
          if(process.connected)process.send({type:'pair',key:m.key,value});
        }catch(e){if(process.connected)process.send({type:'pair',key:m.key,error:e.message});}
      });
-     let last=0;
+     let last=0,hostSampled=0,beatChanged=Date.now();
      while(!stopping){
        await page.bringToFront();
        const sample=await page.evaluate(()=>{
          const r=window.genesisBootReport;
          return {hardware:r.hardware,bootId:r.bootId,stage:r.stage,heartbeat:r.heartbeatCount,kernel:r.guestKernel,
-           replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null};
+           replicas:r.replicasAfterRepair,verifiedMiB:r.capacity?.verifiedMiB??null,localCpuBytes:r.localCpuBytes??-1};
        });
        assert.equal(sample.stage,'passed');
        assert.deepEqual(sample.hardware,hardware);
        assert.equal(sample.bootId,report.bootId);
        assert.ok(sample.heartbeat>=last);
        if(sample.heartbeat>last&&process.connected)process.send(sample);
+       if(sample.heartbeat>last)beatChanged=Date.now();
        last=sample.heartbeat;
+       if(paired){
+         const frozen=Date.now()-beatChanged>15000;
+         if(frozen||Date.now()-hostSampled>=5000){
+           pairHost(frozen?'guest-heartbeat-frozen':'guest-live',process.pid,{full:frozen,frozen,guestActive:true,guest:{heartbeat:sample.heartbeat,localCpuBytes:sample.localCpuBytes,bootId:sample.bootId}});
+           hostSampled=Date.now();
+         }
+       }
        await new Promise(resolve=>setTimeout(resolve,300));
      }
    }else console.log(JSON.stringify(report,null,2));
@@ -347,6 +366,7 @@ const server=http.createServer(async(req,res)=>{
    if(stopping)return;
    let state=null;try{state=page&&await page.evaluate(()=>window.genesisBootReport);}catch{}
    fs.writeFileSync(path.join(output,reportName),JSON.stringify({passed:false,error:String(error),state},null,2));
+   if(paired)try{pairHost('guest-failure',process.pid,{full:true,frozen:true,guest:state&&{stage:state.stage,heartbeats:state.heartbeatCount,localCpuBytes:state.localCpuBytes}});}catch{}
    console.error(error);console.error('GENESIS_BROWSER_STATE',JSON.stringify(state));process.exitCode=1;
  }finally{
    if(managed&&process.connected)process.disconnect();

@@ -1,6 +1,10 @@
 # Genesis status
 
-Verified on 2026-12-21. Times below are America/Denver.
+Verified on 2026-12-22. Times below are America/Denver.
+
+Build 105, run `51036968978`, passed every acceptance step on `19c761f`, including `GENESIS_VM_TO_VM_HTTP_PASSED`, writable recovery, provisioning, native management, and the Cloudflare Pages ZIP. The pair server reached heartbeat 36, the client was pinned to CPUs 2,3, the live server was reniced, and both guests completed the private HTTP exchange. That pass does not close the intermittent pair stall. Tag `checkpoint-build-102-ad97` is on `08266ca`. Tag `checkpoint-build-87-ad97` remains on `52cce2a`.
+
+The pair failure is now isolated in `.github/workflows/genesis-pair-regression.yml`. That workflow reuses the Build 105 QEMU WASM unless QEMU source or build configuration changes, then runs `node cloud/test-pair.cjs` until 10 consecutive passes or the first failure. Paired guests and the pair test log host thread state so a stall can be classed as progress, CPU freeze, blocked I/O, memory exhaustion, or a later network error. Boot deadlines and heartbeat requirements are unchanged. Full acceptance has not been restarted for a three-pass streak on this tree. `main` stays unchanged.
 
 ## GitHub acceptance
 
