@@ -1,10 +1,7 @@
 # One-time (or repeat) local Windows setup for D:\Peoples\Genesis
 # Run in PowerShell 5.1+ (not necessarily admin):
 #   Set-ExecutionPolicy -Scope Process Bypass -Force
-#   cd D:\Peoples
-#   git clone https://github.com/the1redeye/Genesis.git Genesis   # skip if folder exists
-#   cd Genesis
-#   git checkout genesis-v146-build
+#   cd D:\Peoples\Genesis
 #   .\.cursor\windows-bootstrap.ps1
 param(
   [string]$GenesisRoot = 'D:\Peoples\Genesis',
@@ -38,7 +35,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $GenesisRoot '.git'))) {
 Set-Location -LiteralPath $GenesisRoot
 $setupPs1 = Join-Path $GenesisRoot '.cursor\setup-genesis-env.ps1'
 if (-not (Test-Path -LiteralPath $setupPs1)) {
-  throw "Missing $setupPs1 — run: git pull origin genesis-v146-build  (or main); Windows scripts ship on main and merged genesis-v146-build."
+  throw "Missing $setupPs1. Run: git pull origin genesis-v146-build"
 }
 . $setupPs1
 
@@ -62,9 +59,9 @@ npx playwright install chromium
 Set-Location -LiteralPath $GenesisRoot
 bash .cursor/install.sh
 
-Write-Host ""
+Write-Host ''
 Write-Host "Local Genesis ready under $GenesisRoot"
-Write-Host "  Quick test:  node genesis-net\test-ip.mjs"
-Write-Host "  Preview:     bash -l .cursor/start.sh   then open http://127.0.0.1:8788/"
-Write-Host "  QEMU build:  cd genesis-qemu && bash build-qemu.sh"
-Write-Host "  Caches live in $env:GENESIS_WORK_ROOT (on D:)"
+Write-Host '  Quick test:  node genesis-net\test-ip.mjs'
+Write-Host '  Preview:     bash -l .cursor/start.sh  then open http://127.0.0.1:8788/'
+Write-Host '  QEMU build:  cd genesis-qemu; bash build-qemu.sh'
+Write-Host "  Caches live in $($env:GENESIS_WORK_ROOT) on drive D"
