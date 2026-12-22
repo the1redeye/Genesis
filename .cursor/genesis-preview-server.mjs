@@ -164,9 +164,20 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\nPort ${port} is already in use on ${host}.`);
+    console.error('Another Genesis preview may still be running (leave one window open),');
+    console.error('or another app took the port. On Windows: run Stop-Genesis-Preview.bat');
+    console.error('from the repo root, then Start-Preview.bat again.\n');
+    process.exit(1);
+  }
+  throw err;
+});
+
 server.listen(port, host, () => {
   const r = readiness();
   console.log(`GENESIS_PREVIEW_LISTENING http://${host}:${port}/`);
-  console.log(`  Also try: http://127.0.0.1:${port}/`);
+  console.log(`  Health: http://127.0.0.1:${port}/genesis-preview-health`);
   if (!r.smokeReady) console.warn('GENESIS_PREVIEW_INCOMPLETE:', r.hint);
 });
