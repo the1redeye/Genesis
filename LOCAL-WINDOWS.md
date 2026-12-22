@@ -27,7 +27,7 @@ Put **`C:\Program Files\Git\bin`** before `C:\Windows\System32` on PATH if you w
 
 Norton may flag **`.cursor\start.ps1`** when it used a **hidden** `Start-Process` (behavioral “IDP.Generic”). That script only starts the local preview server; it is not malware.
 
-**Preferred:** use **`Start-Preview.bat`** at the repo root — it runs `node .cursor\genesis-preview-server.mjs` in a normal console window.
+**Preferred:** use **`Start-Preview.bat`** at the repo root — it runs `node .cursor\genesis-preview-server.mjs` in a normal console window. If you see **`EADDRINUSE`**, port 8788 is taken: run **`Stop-Genesis-Preview.bat`** or use the preview window you already left open.
 
 **Or in PowerShell (foreground):**
 
