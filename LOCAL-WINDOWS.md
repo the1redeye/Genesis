@@ -19,10 +19,24 @@ On Windows 11, typing `bash` often runs **WSL** (`Windows Subsystem for Linux`).
 
 - Run: **`D:\Peoples\Genesis\.cursor\bash.cmd install.sh`** from the repo root, or  
 - Full path: `"C:\Program Files\Git\bin\bash.exe" .cursor/install.sh`  
-- **Preview without bash:** double-click **`Start-Preview.bat`** or  
-  `powershell -ExecutionPolicy Bypass -File .cursor\start.ps1`
+- **Preview without bash:** double-click **`Start-Preview.bat`** (plain `node`, no PowerShell).
 
 Put **`C:\Program Files\Git\bin`** before `C:\Windows\System32` on PATH if you want `bash` to mean Git.
+
+## Norton / IDP.Generic false positive
+
+Norton may flag **`.cursor\start.ps1`** when it used a **hidden** `Start-Process` (behavioral “IDP.Generic”). That script only starts the local preview server; it is not malware.
+
+**Preferred:** use **`Start-Preview.bat`** at the repo root — it runs `node .cursor\genesis-preview-server.mjs` in a normal console window.
+
+**Or in PowerShell (foreground):**
+
+```powershell
+cd D:\Peoples\Genesis
+node .cursor\genesis-preview-server.mjs
+```
+
+To silence repeat alerts, add a Norton **exclusion** for folder `D:\Peoples\Genesis` (or only `D:\Peoples\Genesis\.cursor`) under *Settings → Antivirus → Scans and Risks → Exclusions*.
 
 ## Prerequisites
 
