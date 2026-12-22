@@ -1,0 +1,108 @@
+# Genesis on your Windows desktop (`D:\Peoples\Genesis`)
+
+Cloud Agent VMs are fine for CI-style checks, but full QEMU/Emscripten builds, Docker, and long browser soak tests belong on your machine. This repo is set up so **the entire tree and caches stay on D:**, not C:.
+
+## Layout (all on D:)
+
+| Path | Purpose |
+| --- | --- |
+| `D:\Peoples\Genesis` | Git repo (clone here) |
+| `D:\Peoples\Genesis\.cache\tmp` | Temp files |
+| `D:\Peoples\Genesis\.cache\npm-cache` | npm cache |
+| `D:\Peoples\Genesis\.cache\playwright` | Chromium for tests |
+| `D:\Peoples\Genesis\genesis-qemu\.build` | QEMU source + Docker build (large) |
+| `D:\Peoples\Genesis\genesis-qemu\build-output` | Compiled WASM output |
+
+## Prerequisites
+
+1. **Git for Windows**
+2. **Node.js 22** (LTS) — add to PATH
+3. **Git Bash** (comes with Git) — used by Genesis shell scripts
+4. **Docker Desktop** — enable **WSL2** backend; needed for `genesis-qemu/build-qemu.sh`
+5. Free space on **D:** — QEMU docker build and WASM artifacts are multi‑GB
+
+Optional: set Docker Desktop **disk image location** to D: in Settings → Resources, so Docker’s own data does not fill C:.
+
+## First-time setup
+
+In **PowerShell**:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+cd D:\Peoples
+git clone --branch genesis-v146-build --single-branch https://github.com/the1redeye/Genesis.git Genesis
+cd Genesis
+.\.cursor\windows-bootstrap.ps1
+```
+
+Or if the repo already exists at `D:\Peoples\Genesis`:
+
+```powershell
+cd D:\Peoples\Genesis
+git checkout genesis-v146-build
+git pull
+.\.cursor\windows-bootstrap.ps1
+```
+
+## Every new terminal session
+
+**PowerShell:**
+
+```powershell
+cd D:\Peoples\Genesis
+. .\.cursor\setup-genesis-env.ps1
+```
+
+**Git Bash:**
+
+```bash
+cd /d/Peoples/Genesis
+export GENESIS_ROOT='D:/Peoples/Genesis'
+export GENESIS_WORK_ROOT='D:/Peoples/Genesis/.cache'
+source .cursor/setup-genesis-env.sh
+```
+
+## Common commands (from repo root)
+
+```powershell
+. .\.cursor\setup-genesis-env.ps1
+node genesis-net\test-ip.mjs
+node genesis-control\test-quorum.mjs
+node genesis-ram\test.mjs
+```
+
+Preview UI (Git Bash):
+
+```bash
+source .cursor/setup-genesis-env.sh
+bash -l .cursor/start.sh
+# http://127.0.0.1:8788/
+```
+
+Full patched QEMU build (Git Bash, Docker running):
+
+```bash
+cd genesis-qemu
+bash build-qemu.sh
+```
+
+See `genesis-qemu/README.md` for acceptance test sequences.
+
+## Cloud Agent vs local
+
+| | Cloud Agent (Linux) | Your desktop |
+| --- | --- | --- |
+| QEMU compile | Slow / resource limits | Docker Desktop, full CPU/RAM |
+| Docker | Often `sudo` / no nested KVM | Native Docker Desktop |
+| Disk | VM disk | **D:\Peoples\Genesis** |
+
+Develop and run heavy tests locally; use Cloud Agents for git/PR automation if you want, with this repo path on D: as the source of truth.
+
+## Overrides
+
+Different root on D:? Set before sourcing setup:
+
+```powershell
+$env:GENESIS_ROOT = 'D:\Peoples\Genesis'
+$env:GENESIS_WORK_ROOT = 'D:\Peoples\Genesis\.cache'
+```
