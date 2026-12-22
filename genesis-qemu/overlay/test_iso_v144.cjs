@@ -18,7 +18,45 @@ class BootCache{
 }
 async function isoInventory(nodes,h){isoHash(h);const live=nodes.filter(n=>n.live());const result=await Promise.allSettled(live.map(n=>n.call('isoInfo',{hash:h})));return live.flatMap((n,i)=>result[i].status==='fulfilled'?[{node:n,...result[i].value}]:[]);}
 async function readBoot(nodes,h,offset,count){const inventory=await isoInventory(nodes,h);for(const r of inventory.filter(r=>r.bytes>offset)){try{const bytes=un64(await r.node.call('isoRead',{hash:h,offset,count}));assert(bytes.length===Math.min(count,r.bytes-offset),'truncated boot block');return bytes;}catch{}}throw Error('no verified boot media copy reachable');}
-async function repairBoot(nodes,h,target=ISO_TARGET){let inventory=await isoInventory(nodes,h);const copies=inventory.filter(x=>x.bytes>0);assert(copies.length,'no verified boot source; import ISO first');const size=copies[0].bytes;for(const dst of inventory.filter(x=>x.enabled&&!x.occupied&&!x.bytes)){if(copies.length>=target)break;const token=crypto.randomUUID();try{const start=await dst.node.call('isoBegin',{hash:h,size,token});if(!start.complete){for(let offset=start.offset;offset<size;){let bytes=null;for(const src of copies){try{const a=un64(await src.node.call('isoRead',{hash:h,offset,count:Math.min(ISO_CHUNK,size-offset)}));assert(a.length===Math.min(ISO_CHUNK,size-offset),'bad source block');bytes=a;break;}catch{}}assert(bytes,'all ISO sources lost');const next=await dst.node.call('isoChunk',{hash:h,token,offset,bytes:b64(bytes)});assert(next===offset+bytes.length,'bad transfer acknowledgement');offset=next;}assert(await dst.node.call('isoFinish',{hash:h,token})===size,'ISO verification failed');}copies.push({...dst,bytes:size});}catch{await dst.node.call('isoAbort',{token}).catch(()=>{});}}inventory=await isoInventory(nodes,h);const ready=inventory.filter(x=>x.bytes===size).length;return {ready,target,size,degraded:ready<target};}
+async function repairBoot(nodes,h,target=ISO_TARGET,onProgress){
+ if(typeof target==='function'){onProgress=target;target=ISO_TARGET;}
+ else if(target&&typeof target==='object'){onProgress=target.onProgress||onProgress;target=target.target??ISO_TARGET;}
+ const yieldTick=()=>new Promise(r=>setTimeout(r,0));
+ let inventory=await isoInventory(nodes,h);const copies=inventory.filter(x=>x.bytes>0);
+ assert(copies.length,'no verified boot source; import ISO first');const size=copies[0].bytes;
+ for(const dst of inventory.filter(x=>x.enabled&&!x.occupied&&!x.bytes)){
+  if(copies.length>=target)break;const token=crypto.randomUUID();
+  try{
+   const start=await dst.node.call('isoBegin',{hash:h,size,token});
+   if(!start.complete){
+    let chunks=0;
+    for(let offset=start.offset;offset<size;){
+     let bytes=null;
+     for(const src of copies){
+      try{const a=un64(await src.node.call('isoRead',{hash:h,offset,count:Math.min(ISO_CHUNK,size-offset)}));assert(a.length===Math.min(ISO_CHUNK,size-offset),'bad source block');bytes=a;break;}catch{}
+     }
+     assert(bytes,'all ISO sources lost');
+     const next=await dst.node.call('isoChunk',{hash:h,token,offset,bytes:b64(bytes)});
+     assert(next===offset+bytes.length,'bad transfer acknowledgement');offset=next;chunks++;
+     // Yield so the guest can keep executing while replicas refill.
+     if(chunks%8===0){
+      onProgress?.({phase:'copy',dst:dst.id||dst.node?.id,offset,size,ready:copies.length,target});
+      await yieldTick();
+     }
+    }
+    assert(await dst.node.call('isoFinish',{hash:h,token})===size,'ISO verification failed');
+   }
+   copies.push({...dst,bytes:size});
+   onProgress?.({phase:'replica-ready',dst:dst.id||dst.node?.id,ready:copies.length,target,size});
+   await yieldTick();
+  }catch{await dst.node.call('isoAbort',{token}).catch(()=>{});}
+ }
+ inventory=await isoInventory(nodes,h);const ready=inventory.filter(x=>x.bytes===size).length;
+ onProgress?.({phase:'done',ready,target,size});
+ return {ready,target,size,degraded:ready<target};
+}
+
+
 
 // Genesis V144: bounded, read-only ISO block interface for a future QEMU Wasm backend.
 function createV144ISO({describe,read}) {

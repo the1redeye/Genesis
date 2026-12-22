@@ -53,7 +53,7 @@ export function createEnrollment({origin, staleMs = 5000} = {}) {
     const device = devices.get(id);
     if (!device || device.token !== token) throw Error('Unknown provider');
     device.online = false;
-    const enrolled = enroll({role: device.role, label: next.label || device.label, machineId: next.machineId, address: next.address});
+    const enrolled = enroll({role: device.role, label: next.label || device.label, machineId: next.machineId, address: next.address, origin: next.origin});
     return {replaced: id, ...enrolled};
   }
   return {enroll, heartbeat, replace, list, expire, origin};

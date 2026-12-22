@@ -84,6 +84,7 @@ jobs:
           node devices/test-enroll.mjs
           node devices/test-remote.mjs
           node devices/test-remote-fabric.mjs
+          node devices/test-remote-hardware.mjs
       - name: Install browser test dependencies
         id: browser_setup
         run: |
@@ -93,6 +94,10 @@ jobs:
         run: node smoke/test-browser-quorum.cjs
       - name: Verify WebRTC paging across isolated browser sessions before compiling
         run: NODE_PATH="$PWD/node_modules" node ../genesis-rtc/test.cjs
+      - name: Announce hardware peers and place them by locality
+        run: NODE_PATH="$PWD/node_modules" node devices/test-discovery.mjs
+      - name: Hold guest RAM on browser providers and survive one provider loss
+        run: NODE_PATH="$PWD/node_modules" node devices/test-browser-ram.mjs
       - name: Compile pinned QEMU fork with Genesis ISO and writable disk protocols
         id: compile
         run: |
@@ -157,6 +162,19 @@ jobs:
           pip install -q python-openstackclient==7.4.0
           openstack --version
           node cloud/test-linux.cjs --openstack
+      - name: Pack the Cloudflare Pages deployment ZIP
+        if: success() && steps.compile.outcome == 'success' && steps.linux_fixture.outcome == 'success'
+        run: |
+          python3 pages/pack.py build-output/pages
+          python3 pages/zip.py build-output/pages "$GITHUB_WORKSPACE/genesis-bz8-pages.zip"
+      - name: Retain the Cloudflare Pages deployment ZIP
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-bz8-pages
+          path: genesis-bz8-pages.zip
+          retention-days: 30
+          if-no-files-found: error
       - name: Retain compiled Genesis QEMU and browser test sources
         if: always() && steps.compile.outcome == 'success'
         uses: actions/upload-artifact@v4

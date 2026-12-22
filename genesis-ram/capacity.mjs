@@ -47,6 +47,7 @@ export function capacityStore(peers,report,lossTest=null){
     state.writesAtLoss=state.puts;state.trigger=lossTest.trigger||'read';
     queue=[...hashes.keys()].sort((a,b)=>a-b);
     queue.forEach(n=>pending.add(n));
+    state.pendingSlots=pending.size;
     peers=peers.slice();
     replacements.forEach((j,i)=>{peers[j]=next[i];});
   }
@@ -120,6 +121,7 @@ export function capacityStore(peers,report,lossTest=null){
     state.verifiedWithSpares+=count;
     for(let i=0;i<count;i++)pending.delete(first+i);
     state.repaired+=count;
+    state.pendingSlots=pending.size;
   }
   async function read(first,count){
     require(!fenced,'Capacity store fenced');
@@ -143,9 +145,16 @@ export function capacityStore(peers,report,lossTest=null){
   async function finishRepair(){
     require(!fenced&&state.lost.length===replacements.length&&degraded.size>=lossTest.minimum,'Missing degraded guest reads');
     state.repairedDuringIO=state.repaired;
-    while(pending.size)await rebuild();
+    let sweeps=0;
+    while(pending.size){
+      await rebuild();
+      state.pendingSlots=pending.size;
+      // Yield between sweeps so guest I/O and heartbeats stay scheduled.
+      if((++sweeps)%4===0)await new Promise(r=>setTimeout(r,0));
+    }
     require(state.repaired>0&&state.repaired+state.replacedByWrite===state.slotsAtLoss&&
       state.verifiedWithSpares===state.repaired,'Incomplete capacity repair');
+    state.pendingSlots=0;
     state.redundancyRestored=true;
   }
   function verify(serial){

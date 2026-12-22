@@ -5,13 +5,14 @@ const {createSocketHarness}=require('./socket-harness.cjs');
 const socketMode=process.argv.includes('--socket-peers'),localMode=process.argv.includes('--local-control');
 const writeLoss=process.argv.includes('--loss-on-write');
 const writableMode=process.argv.includes('--writable-disk');
-const distributedMode=process.argv.includes('--distributed');
+const browserRamMode=process.argv.includes('--browser-ram');
+const distributedMode=process.argv.includes('--distributed')||browserRamMode;
 const linuxMode=process.argv.includes('--linux-iso')||writableMode||distributedMode;
 assert.ok(!writableMode||socketMode,'Writable acceptance needs socket peers');
 assert.ok(!(localMode&&socketMode),'Choose one acceptance mode');
 let harness,durableHarness,voters,ramPeers,swapHarness,rtcHarness;
 const root=path.resolve(__dirname,'..'), output=path.join(root,'build-output');
-const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-cpu/':path.join(root,'../genesis-cpu'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
+const mappings={'/genesis-net/':path.join(root,'../genesis-net'),'/genesis-rtc/':path.join(root,'../genesis-rtc'),'/genesis-ram/':path.join(root,'../genesis-ram'),'/genesis-cpu/':path.join(root,'../genesis-cpu'),'/genesis-control/':path.join(root,'../genesis-control'),'/genesis-storage/':path.join(root,'../genesis-storage'),'/devices/':path.join(root,'devices'),'/smoke/':path.join(root,'smoke'),'/qemu/':path.join(output,'qemu-web'),'/fixtures/':path.join(output,'smoke'),'/fixtures-writable/':path.join(output,'writable'),'/storage/':path.join(root,'../genesis-storage')};
 const vendorFiles={'/vendor/xterm.js':require.resolve('xterm'),'/vendor/xterm-pty.js':require.resolve('xterm-pty'),'/vendor/xterm.css':path.join(root,'node_modules/xterm/css/xterm.css')};
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.iso':'application/octet-stream','.json':'application/json','.css':'text/css; charset=utf-8'};
 const server=http.createServer(async(req,res)=>{
@@ -52,7 +53,7 @@ const server=http.createServer(async(req,res)=>{
   }catch{res.writeHead(404);res.end('not found');}
 });
 (async()=>{
- let browser,page,netPeer;
+ let browser,page,netPeer,browserRamTracker=null;
  const logs=[];
  const managed=process.argv.includes('--managed');
  const paired=managed&&process.argv.includes('--pair');
@@ -67,8 +68,8 @@ const server=http.createServer(async(req,res)=>{
    process.on('message',m=>{if(m==='stop')stop();});
    process.once('disconnect',stop);
  }
- const reportName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
- const logName=prefix+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
+ const reportName=prefix+(browserRamMode?'browser-ram-':'')+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'actual-qemu-boot-local-control.json':socketMode?'actual-qemu-boot-socket.json':'actual-qemu-boot.json');
+ const logName=prefix+(browserRamMode?'browser-ram-':'')+(writeLoss?'write-loss-':'')+(writableMode?'writable-linux-':linuxMode?'linux-':'')+(localMode?'browser-local-control.log':socketMode?'browser-socket.log':'browser.log');
  try{
    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
    if(socketMode)harness=await createSocketHarness('http://127.0.0.1:'+server.address().port);
@@ -81,6 +82,20 @@ const server=http.createServer(async(req,res)=>{
      durableHarness=await createDurableHarness('http://127.0.0.1:'+server.address().port);
    }
    browser=await chromium.launch({headless:true});
+   const browserRamPages=[];
+   if(browserRamMode){
+     const {serveTracker}=await import('../devices/tracker.mjs');
+     browserRamTracker=await serveTracker();
+     for(let i=0;i<7;i++){
+       const provider=await browser.newPage();
+       browserRamPages.push(provider);
+       const region=i<4?'west':'east';
+       await provider.goto('http://127.0.0.1:'+server.address().port+'/devices/provider.html?tracker='+encodeURIComponent(browserRamTracker.wsUrl)+'&machine=browser-ram-'+i+'&region='+region+'&cpu=0');
+       await provider.waitForFunction(()=>window.genesisProvider||window.genesisPeerError,null,{timeout:15000});
+       const providerError=await provider.evaluate(()=>window.genesisPeerError||null);
+       if(providerError)throw Error(providerError);
+     }
+   }
    page=await browser.newPage();
    if(managed){
      netPeer=await browser.newPage();
@@ -107,6 +122,7 @@ const server=http.createServer(async(req,res)=>{
    page.on('requestfailed',r=>logs.push('REQUEST FAILED: '+r.url()+' '+r.failure()?.errorText));
    const query=new URLSearchParams({loss:writeLoss?'write':'read',providers:localMode?'local-control':socketMode?'socket':'in-process',guest:writableMode?'linux-disk':linuxMode?'linux':'bios'});
    if(distributedMode)query.set('fabric','cpu-ram');
+   if(browserRamMode){query.set('browserRam','1');query.set('tracker',browserRamTracker.wsUrl);}
    if(process.env.GENESIS_SOAK_MS)query.set('soakMs', process.env.GENESIS_SOAK_MS);
    if(stopping)return;
    if(paired)query.set('pair','1');
@@ -219,6 +235,11 @@ const server=http.createServer(async(req,res)=>{
      assert.equal(report.ramBackend,'genesis-provider-cache');
      assert.equal(report.cpuBackend,'provider-executed-tcg');
      assert.equal(report.physicalNetworkPeers,false);
+     if(browserRamMode){
+       assert.equal(report.peerKind,'browser-webrtc-providers');
+       assert.equal(report.browserRamPlacement.master,null);
+       assert.ok(report.browserRamPlacement.ramRegions.includes('west')&&report.browserRamPlacement.ramRegions.includes('east'));
+     }
      assert.equal(report.guestSwapIsPhysicalRam,false);
      assert.ok(report.soakMs>=120000);
      assert.equal(report.ramCacheDropped,true);
@@ -236,6 +257,18 @@ const server=http.createServer(async(req,res)=>{
      assert.ok(report.providerTbAfterLoss>8);
      assert.equal(report.liveDiag.circular,0);
      assert.ok(report.heartbeatAfterRamDrop>=report.heartbeatBeforeRamDrop+2);
+     assert.equal(report.postCpuRamDrop,true);
+     assert.ok(report.commitsAfterPostCpuWriteback>=report.commitsBeforePostCpuWriteback);
+     assert.ok(report.providerFillsAfterPostCpuDrop>report.providerFillsBeforePostCpuDrop);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatBeforePostCpuDrop+2);
+     assert.ok(report.heartbeatAfterPostCpuDrop>=report.heartbeatAtCpuLoss);
+     assert.equal(report.guestRebooted,false);
+     console.log('GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED',JSON.stringify({
+       commitsBefore:report.commitsBeforePostCpuWriteback,commitsAfter:report.commitsAfterPostCpuWriteback,
+       fillsBefore:report.providerFillsBeforePostCpuDrop,fillsAfter:report.providerFillsAfterPostCpuDrop,
+       heartbeatBefore:report.heartbeatBeforePostCpuDrop,heartbeatAfter:report.heartbeatAfterPostCpuDrop,
+       guestRebooted:report.guestRebooted
+     }));
      console.log('GENESIS_QEMU_LINUX_DISTRIBUTED_CPU_RAM_PASSED',JSON.stringify({
        ramFills:report.ramFills,ramProviderFills:report.ramProviderFills,ramCommits:report.ramCommits,
        cpuEpoch:report.cpuEpoch,cpuGrants:report.cpuGrants,cpuRestores:report.cpuRestores,
@@ -302,6 +335,6 @@ const server=http.createServer(async(req,res)=>{
    fs.writeFileSync(path.join(output,logName),logs.join('\n'));
    // CI retains logs only, so expose the final state and diagnostics even on failures.
    for(const line of logs.slice(-100))console.log(line.replace(/genesis-(iso|disk):\/\/[0-9a-f]{32}\//g,'genesis-$1://[session]/'));
-   await swapHarness?.close();await rtcHarness?.close();await browser?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
+   await swapHarness?.close();await rtcHarness?.close();await browser?.close();await browserRamTracker?.close();await ramPeers?.close();await voters?.close();await durableHarness?.close();await harness?.close();server.close();
  }
 })()

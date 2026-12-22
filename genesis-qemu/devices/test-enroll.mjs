@@ -11,11 +11,11 @@ async function post(path, body) {
   return data;
 }
 try {
-  const ram = await post('/v1/providers', {role: 'ram', label: 'local-ram-a', physical: true, machineId: 'ffffffffffffffffffffffffffffffff'});
-  const cpu = await post('/v1/providers', {role: 'cpu', label: 'local-cpu-a', physical: true});
-  const storage = await post('/v1/providers', {role: 'storage', label: 'local-storage-a', physical: true});
+  const ram = await post('/v1/providers', {role: 'ram', label: 'local-ram-a', physical: true, machineId: 'ffffffffffffffffffffffffffffffff', origin: 'http://127.0.0.1:41001'});
+  const cpu = await post('/v1/providers', {role: 'cpu', label: 'local-cpu-a', physical: true, origin: 'http://127.0.0.1:41002'});
+  const storage = await post('/v1/providers', {role: 'storage', label: 'local-storage-a', physical: true, origin: 'http://127.0.0.1:41003'});
   await post('/v1/heartbeat', {id: ram.id, token: ram.token});
-  const replacement = await post('/v1/replace', {id: cpu.id, token: cpu.token, label: 'local-cpu-b', physical: false});
+  const replacement = await post('/v1/replace', {id: cpu.id, token: cpu.token, label: 'local-cpu-b', physical: false, origin: 'http://127.0.0.1:41004'});
   assert.equal(replacement.replaced, cpu.id);
   const listed = await (await fetch(origin + '/v1/providers')).json();
   assert.equal(listed.providers.length, 4);
@@ -23,6 +23,8 @@ try {
   assert.equal(listed.providers.every(provider => provider.physical === false), true);
   assert.equal(listed.providers.find(p => p.id === cpu.id).online, false);
   assert.equal(listed.providers.find(p => p.id === replacement.id).role, 'cpu');
+  assert.equal(listed.providers.find(p => p.id === replacement.id).origin, 'http://127.0.0.1:41004');
+  assert.equal(listed.providers.find(p => p.id === ram.id).origin, 'http://127.0.0.1:41001');
   assert.equal(storage.role, 'storage');
   const guarded = createEnrollment();
   const lan = await serveEnrollment(guarded, 0, '127.0.0.1', 'enroll-token-enroll-token-enroll');

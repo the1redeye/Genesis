@@ -43,10 +43,15 @@ export async function installPool(browser,owner,origin,prefix='rtc',interruptAt=
     await owner.exposeFunction(prefix+'Ids',()=>members.map(m=>m.id));
     await owner.exposeFunction(prefix+'Signal',async(id,offer)=>{
       const m=members.find(x=>x.id===id);
-      assert.ok(m&&!m.used&&offer.type==='offer');m.used=true;
+      assert.ok(m&&offer.type==='offer');
+      // Re-answer keeps the provider object/slot maps so an unexpected
+      // channel drop can replay outstanding puts and gets.
+      m.used=true;
       return m.page.evaluate(async offer=>{
         const {answer}=await import('/genesis-rtc/transport.mjs');
-        window.provider=await answer(offer);return window.provider.description;
+        const prior=window.provider?.retain?.()||null;
+        try{window.provider?.close?.();}catch{}
+        window.provider=await answer(offer,prior);return window.provider.description;
       },offer);
     });
     await owner.exposeFunction(prefix+'Drop',async indices=>{
@@ -56,7 +61,15 @@ export async function installPool(browser,owner,origin,prefix='rtc',interruptAt=
         await m.context.close();assert.ok(m.page.isClosed());return m.id;
       }));
     });
-    return {close,interrupted,async verify(stats,losses=4){
+    // Close only the provider data channel. The browser context stays up so
+    // the client can re-signal and recover retained shard maps.
+    await owner.exposeFunction(prefix+'ForceChannelClose',async id=>{
+      const m=members.find(x=>x.id===id);
+      assert.ok(m&&!m.page.isClosed());
+      await m.page.evaluate(()=>{try{window.provider?.close?.();}catch{}});
+      return id;
+    });
+    return {close,interrupted,members,async verify(stats,losses=4){
       assert.equal(stats.length,size);
       if(interruptAt){
         assert.equal(plan.length,2);

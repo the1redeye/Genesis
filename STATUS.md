@@ -1,8 +1,44 @@
 # Genesis status
 
-Verified on 2026-12-20. Times below are America/Denver.
+Verified on 2026-12-21. Times below are America/Denver.
 
 ## GitHub acceptance
+
+Checkpoint tag `checkpoint-c7ee01e-ad97` points at `c7ee01e`. The earlier tag `checkpoint-18502eb-ad97` is unchanged.
+`main` was not modified.
+
+Build 77 failed OpenStack because an RTC peer closed mid RAM phase-0 write (`rejectAll` / `RTC peer closed`). The provider used to hard-close when busy exceeded 16, and the client had no reconnect path for unexpected drops.
+Build 78 failed OpenStack after ISO replica repair returned at heartbeat 25: post-repair heartbeats never cleared `requireRepairHeartbeat`, so the writable probe stayed at `boot` until the 40-minute deadline. Capacity and swap recovery still passed on that run.
+
+Fixes now in tree:
+- RTC peers auto-reconnect, retain provider shard maps, and replay outstanding requests.
+- Provider busy replies with an error frame instead of tearing down the channel.
+- ISO `repairBoot` yields during the copy and runs cooperatively with guest heartbeats.
+- `GENESIS_REPAIR_PROGRESS` logs repair phase, heartbeats, outstanding RTC state, and capacity pending slots.
+- Laptop/iPhone join URLs use `?machine=laptop|iphone&physical=1`; `devices/test-physical-failover.mjs` waits for that pair.
+
+Three consecutive full acceptance greens are still required. Physical peer failover without a guest reboot is not proven yet.
+
+Physical join (America/Denver, tunnel live):
+- laptop: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=laptop&physical=1&region=west`
+- iPhone: `https://attraction-practitioner-recipe-present.trycloudflare.com/devices/provider.html?machine=iphone&physical=1&region=east`
+
+`node smoke/browser-test.cjs --linux-iso --socket-peers --distributed` passed earlier on the local runtime with `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`.
+Same-host browser RAM failover still passes and stays non-physical.
+
+Build 76, run `50698890960`, passed every acceptance step on `0be134b`. Discovery and browser RAM failover passed. The distributed Linux boot printed `GENESIS_QEMU_LINUX_POST_CPU_RAM_RECOVERY_PASSED`: commits rose from 24406 to 24675, provider fills rose from 35743 to 36240, and the heartbeat advanced from 118 to 130 without a reboot. The pair test printed `GENESIS_VM_TO_VM_HTTP_PASSED`. The Cloudflare Pages ZIP was retained as artifact `genesis-bz8-pages`.
+
+Build 75, run `50695799850`, failed on `c7ee01e` in the WebRTC RAM preflight after that preflight had already printed `GENESIS_RTC_RAM_PASSED`. The same preflight passed locally four times. The later Build 76 passed that step.
+
+Build 74, run `50695427392`, failed on `193d29b` because the discovery test ran before Playwright was installed. The discovery test now runs after the browser dependencies are installed.
+
+Build 73, run `50617940469`, failed on `18502eb` in the pair step. The client guest reached the memory-pressure fill and then hit the boot deadline.
+
+Build 72, run `50611773337`, failed on `ca298ad`.
+The distributed Linux boot passed. The pair test then stopped because the server guest heartbeat stalled at 151 while the client guest was still booting. The later provision test failed because a WebRTC peer did not answer its nonce. The OpenStack provision in that same run passed.
+`node cloud/test-pair.cjs` passed locally: `GENESIS_VM_TO_VM_HTTP_PASSED`.
+`node cloud/test-linux.cjs` passed locally: `GENESIS_LINUX_PROVISIONING_PASSED`.
+The 60-second heartbeat check and the nonce check were not weakened.
 
 Build 65, run `50560070619`, passed every acceptance step on `67c2660`.
 The pull request was then merged into `genesis-v146-build` as `26ad0fd`.
@@ -19,12 +55,17 @@ Tags `full-acceptance-ad97`, `linux-pid1-soak-ad97`, and `recovery-linux-soak-09
 The upload ZIP is built from `genesis-qemu/build-output/pages`.
 No file exceeds 25 MiB. The live site `genesis-bz8.pages.dev` was still serving the older phone test that keeps CPU and RAM local.
 The new package opens the distributed Linux console. The QEMU runtime reserves 2300 MB of WASM memory.
+The verified ZIP is published at `https://github.com/the1redeye/Genesis/releases/download/genesis-bz8-pages-65/genesis-bz8-pages.zip`.
+Its SHA-256 is `e88a026189de4a3102caf05986da3ad362abf4b75e2e9d18f97370014581aa02`. The largest extracted file is the Linux ISO at 24555520 bytes.
 
 ## Remote RAM
 
 `node genesis-qemu/devices/test-remote-fabric.mjs` stored and repaired a guest page on seven provider processes and allowed the Pages origin through CORS.
 Those processes ran on this host, so `physicalNetworkPeers` stayed false.
 CPU execution remains on the machine running QEMU.
+
+`node genesis-qemu/devices/test-remote-hardware.mjs` replicated a CPU checkpoint across provider processes, restored it after one provider stopped, and read a storage object from a surviving provider. The replacement CPU process refused guest execution because it is not running QEMU.
+A new client can now read the stored CPU epoch from the provider, so a replacement host can restore a checkpoint it did not commit itself. Provider replacement keeps the replacement origin in the enrollment directory.
 
 ## Full acceptance milestone
 
@@ -93,3 +134,4 @@ Enrollment ignored a client `physical: true` claim from this host.
 No foreign provider answered discovery on this network. QEMU guest execution still uses simulated providers on one device. Remote CPU execution is refused until that device runs a QEMU provider.
 
 `node genesis-qemu/devices/coordinator.mjs` starts a token-protected enrollment listener for agents on other machines. A loopback enrollment request is still rejected as physical proof. No second machine has enrolled.
+No self-hosted worker is connected, so CPU, RAM and storage have not been proven across independent devices.

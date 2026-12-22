@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis provider</title>
+<style>
+  body{font:16px/1.4 system-ui,sans-serif;margin:1.5rem;max-width:36rem}
+  code{background:#f2f2f2;padding:.1rem .3rem}
+  #status{margin-top:1rem;padding:.75rem;background:#f7f7f7}
+</style>
+<p>Open this page on a laptop and an iPhone to offer RAM and storage. Leave both pages open while the guest runs.</p>
+<p>Use <code>?machine=laptop</code> or <code>?machine=iphone&amp;physical=1</code> so failover can tell the devices apart.</p>
+<p id="status">Joining the Genesis hardware swarm.</p>
+<script type="module">
+  window.addEventListener('error', event => { window.genesisPeerError = event.message; });
+  import {joinSwarm} from './swarm.mjs';
+  const params = new URLSearchParams(location.search);
+  const status = document.getElementById('status');
+  const trackerUrl = params.get('tracker') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/tracker');
+  const started = performance.now();
+  const physical = params.get('physical') === '1';
+  try {
+    await fetch(location.href, {cache: 'no-store'});
+    const latencyMs = Math.max(0, Math.round(performance.now() - started));
+    const swarm = await joinSwarm({
+      trackerUrl,
+      intervalMs: 4000,
+      serveRam: params.get('ram') !== '0',
+      serveStorage: params.get('storage') !== '0',
+      advertisement: {
+        machineId: params.get('machine') || ('browser-' + crypto.getRandomValues(new Uint32Array(1))[0].toString(16)),
+        region: params.get('region') || (physical ? 'remote' : 'local'),
+        cpu: params.get('cpu') === '1',
+        ram: params.get('ram') !== '0',
+        storage: params.get('storage') !== '0',
+        latencyMs,
+        stability: 1,
+        physical
+      }
+    });
+    window.genesisProvider = swarm;
+    status.textContent = 'Announced ' + swarm.advertisement.machineId +
+      (physical ? ' as a physical' : ' as a') +
+      ' RAM/storage provider. Leave this page open for failover.';
+  } catch (error) {
+    window.genesisPeerError = String(error.message || error);
+    status.textContent = window.genesisPeerError;
+  }
+</script>
