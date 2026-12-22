@@ -4,7 +4,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 # shellcheck source=/dev/null
 source "$REPO/.cursor/setup-genesis-env.sh"
-if git show-ref --verify --quiet refs/remotes/origin/genesis-v146-build 2>/dev/null; then
+if [[ ! -f "$REPO/.cursor/install.sh" ]] && git show-ref --verify --quiet refs/remotes/origin/genesis-v146-build 2>/dev/null; then
   git checkout -B genesis-v146-build origin/genesis-v146-build 2>/dev/null || git checkout genesis-v146-build
 fi
 cd "$REPO/genesis-qemu"
