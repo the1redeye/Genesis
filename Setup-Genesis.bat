@@ -3,7 +3,8 @@ title Genesis local setup (D:\Peoples\Genesis)
 cd /d "%~dp0"
 echo.
 echo Genesis one-shot setup - repo: %CD%
-echo Caches and browsers: %CD%\.cache
+echo Browsers from zips in %CD%\..\  (chromium-win64.zip) - NO online Chrome download
+echo Caches: %CD%\.cache
 echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0.cursor\windows-bootstrap.ps1"
 if errorlevel 1 (
